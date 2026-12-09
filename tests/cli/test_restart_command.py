@@ -32,6 +32,8 @@ def _make_loop():
          patch("nanobot.agent.loop.SubagentManager") as mock_sub_mgr:
         mock_sessions.return_value.state = MagicMock(spec=SessionState)
         mock_sessions.return_value.state.get = AsyncMock(side_effect=lambda key: Session(key))
+        mock_sessions.return_value.state.get_replay = AsyncMock(side_effect=lambda key: Session(key))
+        mock_sessions.return_value.state.get_header = AsyncMock(side_effect=lambda key: Session(key))
         mock_sessions.return_value.state.peek.return_value = None
         mock_sub_mgr.return_value.close = AsyncMock()
         loop = AgentLoop(bus=bus, provider=provider, workspace=workspace)
@@ -242,7 +244,7 @@ class TestRestartCommand:
         session.metadata = {
             "_last_usage": LLMUsage.reported(input_tokens=0, output_tokens=0).to_dict()
         }
-        loop.sessions.state.get = AsyncMock(return_value=session)
+        loop.sessions.state.get_replay = AsyncMock(return_value=session)
         loop._start_time = time.time() - 125
         loop.consolidator.estimate_session_prompt_tokens = MagicMock(
             return_value=(20500, "tiktoken")
@@ -279,7 +281,7 @@ class TestRestartCommand:
         loop, _bus = _make_loop()
         session = Session("telegram:c1")
         session.add_message("user", "Hello")
-        loop.sessions.state.get = AsyncMock(return_value=session)
+        loop.sessions.state.get_replay = AsyncMock(return_value=session)
         loop.consolidator.estimate_session_prompt_tokens = MagicMock(
             return_value=(1000, "tiktoken")
         )
@@ -334,7 +336,7 @@ class TestRestartCommand:
         session.metadata = {
             "_last_usage": LLMUsage.reported(input_tokens=1200, output_tokens=34).to_dict()
         }
-        loop.sessions.state.get = AsyncMock(return_value=session)
+        loop.sessions.state.get_replay = AsyncMock(return_value=session)
         loop.consolidator.estimate_session_prompt_tokens = MagicMock(
             return_value=(0, "none")
         )
@@ -352,7 +354,7 @@ class TestRestartCommand:
     @pytest.mark.asyncio
     async def test_process_direct_preserves_render_metadata(self):
         loop, _bus = _make_loop()
-        loop.sessions.state.get = AsyncMock(return_value=Session("cli:test"))
+        loop.sessions.state.get_replay = AsyncMock(return_value=Session("cli:test"))
         loop.subagents.get_running_count.return_value = 0
         loop.subagents.get_running_count_by_session.return_value = 0
 

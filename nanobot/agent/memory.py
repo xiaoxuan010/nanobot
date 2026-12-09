@@ -972,8 +972,11 @@ class MemoryArchiver:
         input_token_budget: int,
     ) -> str | None:
         """Archive a captured session prefix without mutating the session."""
+        if not session.message_offset <= session.last_archived <= archive_end <= session.total_message_count:
+            raise ValueError("Archive range is outside the loaded message window")
+        records = session.replay_messages(end=archive_end)
         messages = [
-            message for message in session.messages[session.last_archived:archive_end]
+            message for message in records
             if not message.get("_command") and not is_summary_checkpoint(message)
         ]
         if not messages:
@@ -997,8 +1000,8 @@ class MemoryArchiver:
             )
         prefix = Session(
             key=session.key,
-            messages=list(session.messages[:archive_end]),
-            last_consolidated=session.last_archived,
+            messages=records,
+            last_consolidated=0,
         )
         history = prefix.get_text_history(max_tokens=input_token_budget)
         archive_history = Session(
@@ -1201,10 +1204,9 @@ class Consolidator:
         lock = self.get_lock(session_key)
         async with lock:
             await self.sessions.state.discard(session_key)
-            session = await self.sessions.state.get(session_key)
+            session = await self.sessions.state.get_replay(session_key)
 
-            archive_start = session.last_archived
-            messages_to_archive = list(session.messages[archive_start:])
+            messages_to_archive = session.replay_messages()
             has_new_messages = any(
                 not message.get("_command") and not is_summary_checkpoint(message)
                 for message in messages_to_archive
@@ -1216,7 +1218,7 @@ class Consolidator:
             await events.emit(
                 ContextCompactionEvent(compaction_id=compaction_id, phase="started", notify=notify, reason=reason),
             )
-            archive_end = archive_start + len(messages_to_archive)
+            archive_end = session.total_message_count
             try:
                 summary = await self.archive_session(
                     session, archive_end=archive_end, runtime=runtime,
@@ -1255,7 +1257,7 @@ class Consolidator:
                 session_key,
                 len(messages_to_archive),
                 len(session.get_text_history()),
-                len(session.messages),
+                session.total_message_count,
                 bool(summary),
             )
 

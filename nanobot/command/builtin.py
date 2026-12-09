@@ -188,7 +188,7 @@ async def cmd_restart(ctx: CommandContext) -> OutboundMessage:
 async def cmd_status(ctx: CommandContext) -> OutboundMessage:
     """Build an outbound status message for a session."""
     loop = ctx.loop
-    session = ctx.session or await loop.sessions.state.get(ctx.key)
+    session = ctx.session or await loop.sessions.state.get_replay(ctx.key)
     runtime = ctx.runtime or await loop.runtime_for_session(session)
     ctx_est = 0
     with suppress(Exception):
@@ -237,11 +237,11 @@ async def cmd_new(ctx: CommandContext) -> OutboundMessage:
     loop = ctx.loop
     await loop._cancel_active_tasks(ctx.key)  # pyright: ignore[reportPrivateUsage]
     loop.discard_session_file_state(ctx.key)
-    session = ctx.session or await loop.sessions.state.get(ctx.key)
+    session = ctx.session or await loop.sessions.state.get_replay(ctx.key)
     snapshot = list(session.messages)
     archive_snapshot = None
     runtime = None
-    if session.last_archived < len(snapshot):
+    if session.last_archived < session.total_message_count:
         runtime = ctx.runtime or await loop.runtime_for_session(session)
         archive_snapshot = replace(
             session,
@@ -255,7 +255,7 @@ async def cmd_new(ctx: CommandContext) -> OutboundMessage:
             loop.schedule_background(
                 loop.consolidator.archive_session(  # pyright: ignore[reportUnknownMemberType]
                     archive_snapshot,
-                    archive_end=len(snapshot),
+                    archive_end=archive_snapshot.total_message_count,
                     runtime=runtime,
                 )
             )
@@ -271,7 +271,7 @@ async def cmd_new(ctx: CommandContext) -> OutboundMessage:
 async def cmd_compact(ctx: CommandContext) -> None:
     """Compact the current session without resetting the conversation."""
     loop = ctx.loop
-    session = ctx.session or await loop.sessions.state.get(ctx.key)
+    session = ctx.session or await loop.sessions.state.get_header(ctx.key)
     runtime = ctx.runtime or await loop.runtime_for_session(session)
     delivery = loop.turn_delivery_factory.create(ctx.msg, ctx.key)
 
@@ -330,7 +330,7 @@ async def cmd_model(ctx: CommandContext) -> OutboundMessage:
     metadata = {**dict(ctx.msg.metadata or {}), "render_as": "text"}
 
     if not args:
-        session = ctx.session or await loop.sessions.state.get(ctx.key)
+        session = ctx.session or await loop.sessions.state.get_header(ctx.key)
         return OutboundMessage(
             channel=ctx.msg.channel,
             chat_id=ctx.msg.chat_id,
