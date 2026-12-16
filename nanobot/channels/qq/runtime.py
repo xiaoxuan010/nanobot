@@ -29,6 +29,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Mapping
 from contextlib import suppress
+from datetime import datetime
 from pathlib import Path
 from typing import Any, BinaryIO, Literal, cast
 from urllib.parse import unquote, urlparse
@@ -37,11 +38,15 @@ import aiohttp
 from loguru import logger
 from pydantic import Field
 
+from nanobot.agent.tools.registry import ToolRegistry
+from nanobot.agent.turn_policy import TurnPolicy
 from nanobot.bus.delivery import ChannelNotReadyError
-from nanobot.bus.events import OutboundMessage
+from nanobot.bus.events import InboundMessage, OutboundMessage
 from nanobot.bus.outbound_events import ContextCompactionEvent
 from nanobot.bus.queue import MessageBus
 from nanobot.channels.base import BaseChannel
+from nanobot.channels.napcat.group_agent import GroupAgentConfig, GroupMessage, GroupObserver
+from nanobot.channels.qq.group import passive_group_policy
 from nanobot.config_base import Base
 from nanobot.security.network import validate_url_target
 from nanobot.utils.logging_bridge import redirect_lib_logging
@@ -137,6 +142,19 @@ def _make_bot_class(channel: QQChannel) -> type[Any]:
         async def on_group_at_message_create(self, message: object) -> None:
             await channel._on_message(message, is_group=True)
 
+        def parse_group_message_create(self, payload: dict[str, Any]) -> None:
+            data = payload["d"]
+            if not channel.group_observer.enabled(data["group_openid"]) or not data.get("id"):
+                return
+            mentions: list[dict[str, Any]] = data.get("mentions") or []
+            if any(mention.get("is_you") for mention in mentions):
+                self._connection.state.parse_group_at_message_create(payload)
+                return
+            self.ws_dispatch("group_message_create", data)
+
+        async def on_group_message_create(self, data: dict[str, Any]) -> None:
+            channel._observe_group(data)
+
         async def on_direct_message_create(self, message: object) -> None:
             await channel._on_message(message, is_group=False)
 
@@ -148,6 +166,8 @@ def _make_bot_class(channel: QQChannel) -> type[Any]:
                 if remaining > 0:
                     await asyncio.sleep(remaining)
 
+            # botpy 1.2.1 only registers the @ variant of this intent.
+            self._connection.parser["group_message_create"] = self.parse_group_message_create
             websocket_class = cast(Any, BotWebSocket)
             client = websocket_class(session, self._connection)
             backoff = self._ws_backoff.get(session_id, _RECONNECT_BACKOFF_START)
@@ -288,6 +308,7 @@ class QQConfig(Base):
     allow_from: list[str] = Field(default_factory=list)
     msg_format: Literal["plain", "markdown"] = "plain"
     ack_message: str = "⏳ Processing..."
+    group_agent: GroupAgentConfig = Field(default_factory=GroupAgentConfig)
 
     # Optional: directory to save inbound attachments. If empty, use nanobot get_media_dir("qq").
     media_dir: str = ""
@@ -326,6 +347,10 @@ class QQChannel(BaseChannel):
         self._processed_ids: deque[str] = deque(maxlen=1000)
         self._msg_seq: int = 1  # used to avoid QQ API dedup
         self._chat_type_cache: dict[str, str] = {}
+        # The onboarding flow constructs a channel before a bus exists.
+        self.group_observer = GroupObserver(
+            config.group_agent, self.name, lambda batch: self.bus.publish_inbound(batch),
+        )
 
         _install_qq_payload_capture()
 
@@ -404,6 +429,7 @@ class QQChannel(BaseChannel):
             with suppress(Exception):
                 await self._client.close()
         self._client = None
+        await self.group_observer.close()
 
         if self._http:
             with suppress(Exception):
@@ -415,6 +441,9 @@ class QQChannel(BaseChannel):
 
     async def send(self, msg: OutboundMessage) -> None:
         """Send attachments first, then text."""
+        # Observation sessions only deliver explicit passive replies via send_message.
+        if msg.chat_id.startswith("group:"):
+            return
         if (
             isinstance(msg.event, ContextCompactionEvent)
             and not (msg.event.notify or self.show_compaction_notices)
@@ -642,6 +671,43 @@ class QQChannel(BaseChannel):
             return {"file_info": result_data["file_info"]}
         return cast(dict[str, Any], result)
 
+
+    def _observe_group(self, data: dict[str, Any]) -> None:
+        group_id = data["group_openid"]
+        author = data["author"]
+        sender = author["member_openid"]
+        message_id = data["id"]
+        if message_id in self._processed_ids or author.get("bot") or not self.is_allowed(sender):
+            return
+        content = (data.get("content") or "").strip()
+        if not content:
+            return
+        if quoted := extract_quoted_content(data):
+            content = f"[Reply to: {quoted}]\n{content}"
+        message = GroupMessage(
+            message_id=message_id, group_id=group_id, sender_id=sender,
+            timestamp=int(datetime.fromisoformat(data["timestamp"]).timestamp()),
+            name=author.get("member_nickname") or author.get("username") or sender,
+            segments=[{"type": "text", "data": {"text": content}}],
+        )
+        self._processed_ids.append(message_id)
+        self.group_observer.channel = self.name
+        self.group_observer.observe(message, own=False)
+
+    def turn_policy(self, message: InboundMessage, session_key: str, tools: ToolRegistry) -> TurnPolicy | None:
+        prefix = f"{self.name}:group:"
+        if not session_key.startswith(prefix):
+            return None
+        group_id = session_key[len(prefix):]
+        if not self.group_observer.enabled(group_id):
+            raise PermissionError("QQ group observation is disabled for this group")
+
+        async def reply(message_id: str, content: str) -> None:
+            if not self._client:
+                raise ChannelNotReadyError("QQ client not initialized")
+            await self._send_text_only(group_id, True, message_id, content)
+
+        return passive_group_policy(message, group_id, tools, reply)
 
     async def _on_message(self, data: object, is_group: bool = False) -> None:
         try:
