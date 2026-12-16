@@ -19,6 +19,20 @@
         "label": "允许用户",
         "placeholder": "Open ID，用逗号分隔"
       },
+        "groupAgent_enabled": {
+          "label": "观察未 @ 机器人的群消息",
+          "choices": {
+            "true": "开启",
+            "false": "关闭"
+          }
+        },
+        "groupAgent_groups": {
+          "label": "允许观察的群 OpenID",
+          "placeholder": "群 OpenID，逗号分隔"
+        },
+        "groupAgent_batchSeconds": {
+          "label": "群消息批次窗口（秒）"
+        },
       "msgFormat": {
         "label": "消息格式",
         "choices": {

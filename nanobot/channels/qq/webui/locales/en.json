@@ -19,6 +19,20 @@
         "label": "Allowed users",
         "placeholder": "Open IDs, comma separated"
       },
+        "groupAgent_enabled": {
+          "label": "Observe unmentioned group messages",
+          "choices": {
+            "true": "On",
+            "false": "Off"
+          }
+        },
+        "groupAgent_groups": {
+          "label": "Allowed group Open IDs",
+          "placeholder": "Group Open IDs, comma separated"
+        },
+        "groupAgent_batchSeconds": {
+          "label": "Group batch window (seconds)"
+        },
       "msgFormat": {
         "label": "Message format",
         "choices": {
