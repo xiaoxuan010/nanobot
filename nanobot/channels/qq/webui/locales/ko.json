@@ -19,6 +19,20 @@
         "label": "허용 사용자",
         "placeholder": "Open ID, 쉼표로 구분"
       },
+        "groupAgent_enabled": {
+          "label": "멘션 없는 그룹 메시지 관찰",
+          "choices": {
+            "true": "켜기",
+            "false": "끄기"
+          }
+        },
+        "groupAgent_groups": {
+          "label": "허용된 그룹 OpenID",
+          "placeholder": "그룹 OpenID를 쉼표로 구분"
+        },
+        "groupAgent_batchSeconds": {
+          "label": "그룹 메시지 모음 시간(초)"
+        },
       "msgFormat": {
         "label": "메시지 형식",
         "choices": {

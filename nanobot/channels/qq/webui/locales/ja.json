@@ -19,6 +19,20 @@
         "label": "許可ユーザー",
         "placeholder": "Open ID（カンマ区切り）"
       },
+        "groupAgent_enabled": {
+          "label": "メンションなしのグループメッセージを監視",
+          "choices": {
+            "true": "オン",
+            "false": "オフ"
+          }
+        },
+        "groupAgent_groups": {
+          "label": "許可するグループの OpenID",
+          "placeholder": "グループの OpenID（カンマ区切り）"
+        },
+        "groupAgent_batchSeconds": {
+          "label": "グループのメッセージ集約時間（秒）"
+        },
       "msgFormat": {
         "label": "メッセージ形式",
         "choices": {
