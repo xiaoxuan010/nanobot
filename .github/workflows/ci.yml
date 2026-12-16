@@ -3,7 +3,7 @@ name: Test Suite
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, codex/qq-official-group]
   pull_request:
     branches: [main]
 
@@ -364,6 +364,13 @@ jobs:
       - name: Type check production sources and build WebUI
         working-directory: webui
         run: bun run build
+      - name: Retain the deployable WebUI bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: webui-dist-${{ github.sha }}
+          path: nanobot/web/dist/
+          if-no-files-found: error
+          retention-days: 14
 
   webui_unit:
     name: WebUI unit and coverage
