@@ -1,6 +1,6 @@
 # Build a QQ AI Agent with nanobot
 
-This guide connects nanobot to QQ through the official `qq` channel. The official channel uses the botpy SDK and currently focuses on private messages. For QQ group chat and OneBot v11 workflows, use the Napcat section in the full chat-apps reference.
+This guide connects nanobot to QQ through the official `qq` channel using botpy. Start with private messages, then optionally enable group text observation. For OneBot v11 workflows, see the Napcat section in the full chat-apps reference.
 
 ## What this guide builds
 
@@ -81,6 +81,25 @@ Replace the example code with your actual code.
 
 Send the message again after approval.
 
+## Optional group text observation
+
+Check that your AppID and target group have access to [receive-all group events](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/group_message_create.html). The gateway uses the existing group and C2C intent. Local settings cannot grant this permission.
+
+Observation is off by default. Add the following fields under `channels.qq`, keeping your existing credentials and allowed senders. Use the group's `group_openid` and each allowed sender's `member_openid`. The existing `allowFrom` setting also applies to private messages.
+
+```json
+{
+  "allowFrom": ["example-friend", "example-member"],
+  "groupAgent": {
+    "enabled": true,
+    "groups": ["example-group"],
+    "batchSeconds": 120
+  }
+}
+```
+
+Ordinary text from allowed members is batched in a separate session per listed group. The agent can stay silent or send a [passive text reply](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_messages.post.html) without a quote card. The latest observed message in the turn supplies the reply ID. If it is missing or at least 60 minutes old, nothing is sent. Observation skips bots and attachments and sends no processing notice. Direct mentions and private messages keep their usual handling.
+
 ## Security notes
 
 - Prefer pairing-only mode for first setup. Add `allowFrom` only when you want a static allowlist.
@@ -93,7 +112,7 @@ Send the message again after approval.
 - If private messages do not arrive, confirm the sender is in the QQ bot sandbox and the gateway is running.
 - If output formatting is unreliable, keep `msgFormat` as `"plain"`.
 - If a first private message returns a pairing code, approve it before testing normal replies.
-- If you need QQ groups, see the Napcat section in the full chat-apps reference.
+- If mentions arrive but ordinary text does not, check receive-all permissions, the group OpenID, sender access and the batch interval.
 
 ## Next: memory, automations, MCP tools
 
