@@ -151,6 +151,42 @@ async def test_group_mentions_keep_nickname_in_model_context(gateway, tmp_path, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("event", ["GROUP_AT_MESSAGE_CREATE", "GROUP_MESSAGE_CREATE"])
+async def test_group_model_status_dispatches_without_inference(gateway, tmp_path, event):
+    channel, emit, api = gateway
+    await emit("query", event, content="<@bot-123> /model", mentions=[{"is_you": True}])
+    msg = await batch(channel)
+    assert msg.content == "/model"
+    provider = MagicMock()
+    provider.generation = GenerationSettings()
+    provider.aclose = AsyncMock()
+    provider.can_resume_conversation_state.return_value = False
+    provider.chat_stream_with_retry = AsyncMock()
+    loop = AgentLoop(bus=channel.bus, provider=provider, workspace=tmp_path, model="test-model")
+    try:
+        reply = await loop._process_message(msg)
+        assert reply is not None and "Current model: `test-model`" in reply.content
+        provider.chat_stream_with_retry.assert_not_awaited()
+        await channel.send(reply)
+        assert api.post_group_message.call_args.kwargs["msg_id"] == "query"
+    finally:
+        await loop.aclose()
+        await loop.sessions.state.aclose()
+
+
+@pytest.mark.asyncio
+async def test_model_status_normalization_leaves_switch_and_non_bot_mentions_alone(gateway):
+    channel, emit, _ = gateway
+    switch = "<@bot-123> /model quality"
+    await emit("switch", "GROUP_AT_MESSAGE_CREATE", content=switch)
+    assert (await batch(channel)).content == switch
+    ordinary = "<@other-123> /model"
+    await emit("ordinary", content=ordinary, mentions=[{"is_you": False}])
+    msg = await batch(channel)
+    assert msg.session_key == "qq:group:room" and ordinary in msg.content
+
+
+@pytest.mark.asyncio
 async def test_no_active_delivery_without_fresh_message(gateway):
     channel, emit, api = gateway
     await emit("expired", timestamp=(datetime.now(timezone.utc) - timedelta(minutes=61)).isoformat())

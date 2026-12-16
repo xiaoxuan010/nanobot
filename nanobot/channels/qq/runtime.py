@@ -808,6 +808,14 @@ class QQChannel(BaseChannel):
                 list[object],
                 getattr(message, "attachments", None) or [],
             )
+            # Both group entry points reach this handler only for a bot mention.
+            # QQ can leave the mention markup in the text. Normalize only the
+            # read-only status query; never turn a mention into a model switch.
+            if (
+                is_group and not quoted and not attachments
+                and re.fullmatch(r"<@[A-Za-z0-9_-]+>[ \t]*/model", content, re.IGNORECASE)
+            ):
+                content = "/model"
             media_paths, recv_lines, att_meta = await self._handle_attachments(attachments)
 
             if recv_lines:
