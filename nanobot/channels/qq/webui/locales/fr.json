@@ -19,6 +19,20 @@
         "label": "Utilisateurs autorisés",
         "placeholder": "Open ID séparés par des virgules"
       },
+        "groupAgent_enabled": {
+          "label": "Observer les messages de groupe sans mention",
+          "choices": {
+            "true": "Activé",
+            "false": "Désactivé"
+          }
+        },
+        "groupAgent_groups": {
+          "label": "OpenID des groupes autorisés",
+          "placeholder": "OpenID de groupe séparés par des virgules"
+        },
+        "groupAgent_batchSeconds": {
+          "label": "Fenêtre de regroupement (secondes)"
+        },
       "msgFormat": {
         "label": "Format des messages",
         "choices": {

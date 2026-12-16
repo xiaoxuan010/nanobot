@@ -19,6 +19,20 @@
         "label": "Người dùng được phép",
         "placeholder": "Open ID, phân tách bằng dấu phẩy"
       },
+        "groupAgent_enabled": {
+          "label": "Theo dõi tin nhắn nhóm không nhắc bot",
+          "choices": {
+            "true": "Bật",
+            "false": "Tắt"
+          }
+        },
+        "groupAgent_groups": {
+          "label": "OpenID nhóm được phép",
+          "placeholder": "Các OpenID nhóm, cách nhau bằng dấu phẩy"
+        },
+        "groupAgent_batchSeconds": {
+          "label": "Khoảng thời gian gộp tin nhắn nhóm (giây)"
+        },
       "msgFormat": {
         "label": "Định dạng tin nhắn",
         "choices": {

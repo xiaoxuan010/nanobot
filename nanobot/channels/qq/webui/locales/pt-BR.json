@@ -19,6 +19,20 @@
         "label": "Usuários permitidos",
         "placeholder": "Open IDs separados por vírgulas"
       },
+        "groupAgent_enabled": {
+          "label": "Observar mensagens de grupo sem menção",
+          "choices": {
+            "true": "Ativado",
+            "false": "Desativado"
+          }
+        },
+        "groupAgent_groups": {
+          "label": "OpenID dos grupos permitidos",
+          "placeholder": "OpenID dos grupos separados por vírgulas"
+        },
+        "groupAgent_batchSeconds": {
+          "label": "Janela de agrupamento (segundos)"
+        },
       "msgFormat": {
         "label": "Formato das mensagens",
         "choices": {

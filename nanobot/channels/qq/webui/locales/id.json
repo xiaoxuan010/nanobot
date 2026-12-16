@@ -19,6 +19,20 @@
         "label": "Pengguna diizinkan",
         "placeholder": "Open ID, dipisahkan koma"
       },
+        "groupAgent_enabled": {
+          "label": "Amati pesan grup tanpa sebutan",
+          "choices": {
+            "true": "Aktif",
+            "false": "Nonaktif"
+          }
+        },
+        "groupAgent_groups": {
+          "label": "OpenID grup yang diizinkan",
+          "placeholder": "OpenID grup, dipisahkan koma"
+        },
+        "groupAgent_batchSeconds": {
+          "label": "Jendela pengelompokan pesan (detik)"
+        },
       "msgFormat": {
         "label": "Format pesan",
         "choices": {
