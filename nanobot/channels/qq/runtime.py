@@ -304,6 +304,13 @@ class QQGroupAgentConfig(GroupAgentConfig):
     directed_batch_seconds: float = Field(default=10, gt=0, exclude=True)
 
 
+class QQGroupObserver(GroupObserver):
+    def enabled(self, group_id: str) -> bool:
+        return bool(group_id) and self.config.enabled and (
+            group_id in self.config.groups or self.config.groups == ["*"]
+        )
+
+
 class QQConfig(Base):
     """QQ channel configuration using botpy SDK."""
 
@@ -353,7 +360,7 @@ class QQChannel(BaseChannel):
         self._msg_seq: int = 1  # used to avoid QQ API dedup
         self._chat_type_cache: dict[str, str] = {}
         # The onboarding flow constructs a channel before a bus exists.
-        self.group_observer = GroupObserver(
+        self.group_observer = QQGroupObserver(
             config.group_agent, self.name, lambda batch: self.bus.publish_inbound(batch),
         )
 
