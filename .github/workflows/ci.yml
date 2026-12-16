@@ -372,6 +372,47 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Set up Python for the Debian deployment wheel
+        if: github.repository == 'xiaoxuan010/nanobot' && github.ref == 'refs/heads/codex/qq-official-group'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install uv for deployment packaging
+        if: github.repository == 'xiaoxuan010/nanobot' && github.ref == 'refs/heads/codex/qq-official-group'
+        uses: astral-sh/setup-uv@v4
+      - name: Package and test the installed Paimon release
+        if: github.repository == 'xiaoxuan010/nanobot' && github.ref == 'refs/heads/codex/qq-official-group'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/paimon-bundle"
+          mkdir -p "$bundle/wheels"
+          test -s nanobot/web/dist/index.html
+          NANOBOT_SKIP_WEBUI_BUILD=1 uv build --wheel --out-dir "$RUNNER_TEMP/paimon-app"
+          app=( "$RUNNER_TEMP"/paimon-app/nanobot_ai-*.whl )
+          test "${#app[@]}" = 1 && test -f "${app[0]}"
+          python -m pip download --only-binary=:all: --dest "$bundle/wheels" \
+            --constraint deploy/paimon-public/linux-x64-py313.txt "${app[0]}" \
+            qq-botpy==1.2.1 apscheduler==3.11.3
+          cp deploy/paimon-public/linux-x64-py313.txt "$bundle/constraints.txt"
+          printf '%s\n' "$GITHUB_SHA" > "$bundle/source-commit.txt"
+          uv venv --python "$(command -v python)" "$RUNNER_TEMP/paimon-smoke"
+          venv="$RUNNER_TEMP/paimon-smoke/bin/python"
+          uv pip install --python "$venv" --offline --no-index --find-links "$bundle/wheels" \
+            --only-binary :all: --constraint "$bundle/constraints.txt" \
+            "$bundle/wheels/$(basename "${app[0]}")" qq-botpy==1.2.1 apscheduler==3.11.3
+          uv pip check --python "$venv"
+          "$venv" scripts/smoke_paimon_wheel.py "$GITHUB_SHA"
+          (cd "$bundle" && sha256sum source-commit.txt constraints.txt wheels/*.whl > SHA256SUMS)
+      - name: Retain the verified full deployment bundle
+        if: github.repository == 'xiaoxuan010/nanobot' && github.ref == 'refs/heads/codex/qq-official-group'
+        uses: actions/upload-artifact@v4
+        with:
+          name: paimon-public-wheel-linux-x64-${{ github.sha }}
+          path: ${{ runner.temp }}/paimon-bundle/
+          if-no-files-found: error
+          retention-days: 14
+
   webui_unit:
     name: WebUI unit and coverage
     needs: changes
