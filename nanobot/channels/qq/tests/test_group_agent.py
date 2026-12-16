@@ -87,6 +87,23 @@ async def test_group_scope_and_legacy_dispatch(gateway):
 
 
 @pytest.mark.asyncio
+async def test_explicit_wildcard_uses_qq_receive_all_scope(gateway):
+    channel, emit, api = gateway
+    channel.config.group_agent.groups = ["*"]
+    channel.config.group_agent.enabled = False
+    await emit("disabled", group_openid="another")
+    channel.config.group_agent.enabled = True
+    await emit("ordinary", group_openid="another")
+    observed = await batch(channel)
+    assert observed.session_key == "qq:group:another"
+    assert "text ordinary" in observed.content
+    assert "text disabled" not in observed.content
+    await emit("denied", group_openid="different", author={"member_openid": "outsider"})
+    assert not channel.group_observer.seen("different", "denied")
+    api.post_group_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_passive_reply_uses_steered_input_and_never_quotes(gateway):
     channel, emit, api = gateway
     await emit("first")

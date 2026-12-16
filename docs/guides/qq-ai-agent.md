@@ -98,6 +98,8 @@ Observation is off by default. Add the following fields under `channels.qq`, kee
 }
 ```
 
+Use `"groups": ["*"]` only to opt in every group for which QQ grants this bot receive-all access, including future groups. The setting is off by default and does not change member authorization.
+
 Ordinary text from allowed members is batched in a separate session per listed group. The agent can stay silent or send a [passive text reply](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_messages.post.html) without a quote card. The latest observed message in the turn supplies the reply ID. If it is missing or at least 60 minutes old, nothing is sent. Observation skips bots and attachments and sends no processing notice. Direct mentions and private messages keep their usual handling.
 
 ## Security notes
