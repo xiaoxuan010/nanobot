@@ -19,6 +19,20 @@
         "label": "允許使用者",
         "placeholder": "Open ID，以逗號分隔"
       },
+        "groupAgent_enabled": {
+          "label": "觀察未 @ 機器人的群組訊息",
+          "choices": {
+            "true": "開啟",
+            "false": "關閉"
+          }
+        },
+        "groupAgent_groups": {
+          "label": "允許觀察的群組 OpenID",
+          "placeholder": "群組 OpenID，以逗號分隔"
+        },
+        "groupAgent_batchSeconds": {
+          "label": "群組訊息批次視窗（秒）"
+        },
       "msgFormat": {
         "label": "訊息格式",
         "choices": {

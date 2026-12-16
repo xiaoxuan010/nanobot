@@ -299,6 +299,11 @@ def _quoted_content_for(message: Any) -> str | None:
     return extract_quoted_content(_qq_raw_payloads.get(str(getattr(message, "id", ""))))
 
 
+class QQGroupAgentConfig(GroupAgentConfig):
+    # Mentions use the existing direct path, not the observation batch.
+    directed_batch_seconds: float = Field(default=10, gt=0, exclude=True)
+
+
 class QQConfig(Base):
     """QQ channel configuration using botpy SDK."""
 
@@ -308,7 +313,7 @@ class QQConfig(Base):
     allow_from: list[str] = Field(default_factory=list)
     msg_format: Literal["plain", "markdown"] = "plain"
     ack_message: str = "⏳ Processing..."
-    group_agent: GroupAgentConfig = Field(default_factory=GroupAgentConfig)
+    group_agent: QQGroupAgentConfig = Field(default_factory=QQGroupAgentConfig)
 
     # Optional: directory to save inbound attachments. If empty, use nanobot get_media_dir("qq").
     media_dir: str = ""
