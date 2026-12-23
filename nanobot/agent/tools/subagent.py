@@ -14,6 +14,7 @@ from nanobot.agent.tools.schema import (
     StringSchema,
     tool_parameters_schema,
 )
+from nanobot.agent.tools.subagent_config import SubagentToolConfig
 from nanobot.security.workspace_access import current_workspace_scope
 from nanobot.session.manager import SessionPolicy
 
@@ -43,8 +44,9 @@ if TYPE_CHECKING:
     ),
     wait=BooleanSchema(
         description=(
-            "For create: true waits for the result; false runs in background with a completion notification. "
-            "Temporary sessions and hosts unable to receive background results always wait."
+            "For create: true waits for the result if synchronous execution is allowed; "
+            "false runs in background with a completion notification. "
+            "Temporary sessions and hosts unable to receive background results require synchronous execution."
         ),
         default=False,
     ),
@@ -63,15 +65,27 @@ if TYPE_CHECKING:
 class SubagentTool(Tool):
     """Manage the current session's private subagent tasks."""
 
-    def __init__(self, manager: SubagentManager, model_runtime_resolver: ModelRuntimeResolver | None = None):
+    config_key = "subagent"
+
+    @classmethod
+    def config_cls(cls) -> type[SubagentToolConfig]:
+        return SubagentToolConfig
+
+    def __init__(
+        self, manager: SubagentManager, model_runtime_resolver: ModelRuntimeResolver | None = None,
+        *, allow_sync: bool = True,
+    ):
         self._manager = manager
         self._model_runtime_resolver = model_runtime_resolver
+        self._allow_sync = allow_sync
 
     @classmethod
     def create(cls, ctx: ToolContext) -> Tool:
         if ctx.subagent_manager is None:
             raise RuntimeError("SubagentTool requires an initialized subagent manager")
-        return cls(ctx.subagent_manager, ctx.model_runtime_resolver)
+        return cls(
+            ctx.subagent_manager, ctx.model_runtime_resolver, allow_sync=ctx.config.subagent.allow_sync,
+        )
 
     @property
     def name(self) -> str:
@@ -79,8 +93,10 @@ class SubagentTool(Tool):
 
     @property
     def description(self) -> str:
+        mode_hint = "" if self._allow_sync else "Only background execution is enabled; omit wait. "
         return (
             "Manage the current session's private subagent tasks. "
+            f"{mode_hint}"
             "Background results arrive automatically; avoid repeated polling. "
             "Check with a known task_id to read older results. "
             "Check without task_id to see the configured subagent default and available model presets. "
@@ -174,7 +190,12 @@ class SubagentTool(Tool):
         )
         if not session_key:
             return ToolResult.error("Error: create requires an active session identity")
-        inline = wait or not request_ctx.can_receive_background_results or not request_ctx.persist_session
+        requires_inline = not request_ctx.can_receive_background_results or not request_ctx.persist_session
+        if requires_inline and not self._allow_sync:
+            return ToolResult.error(
+                "Error: this session cannot receive background subagent results, and synchronous execution is disabled."
+            )
+        inline = self._allow_sync and (wait or requires_inline)
         method = self._manager.run_inline if inline else self._manager.spawn
         return await method(
             task=task,

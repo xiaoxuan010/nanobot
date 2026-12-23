@@ -551,6 +551,7 @@
           "label": "子代理模型",
           "help": "新建子代理預設使用的模型\n\n儲存後立即用於新任務，已建立任務保留原模型。主代理模型跟隨目前對話。"
         },
+        "tools_subagent_allow_sync": {"label": "允許同步子 Agent", "help": "關閉後，新建子 Agent 只能在背景執行；不支援背景結果的工作階段無法委派。"},
         "agents_defaults_max_concurrent_subagents": {"label": "併發上限", "help": "同時執行任務的子智慧體數量上限"},
         "agents_defaults_max_tool_result_chars": {"label": "結果長度", "help": "每條工具結果傳給模型的字元上限\n\n限制每條工具結果傳入模型的長度，按字元計數。"},
         "agents_defaults_provider_retry_mode": {"label": "持續重試", "help": "可恢復錯誤持續重試；關閉用標準策略\n\n遇到可恢復的請求錯誤時持續重試。關閉後使用標準重試策略。"},

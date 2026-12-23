@@ -551,6 +551,7 @@
           "label": "Model subagen",
           "help": "Model bawaan untuk tugas subagen baru.\n\nPerubahan langsung berlaku untuk tugas baru. Tugas yang sudah dibuat tetap menggunakan model semula. Model induk mengikuti percakapan saat ini."
         },
+        "tools_subagent_allow_sync": {"label": "Izinkan subagen sinkron", "help": "Jika dinonaktifkan, subagen baru berjalan di latar belakang. Sesi yang tidak dapat menerima hasil latar belakang tidak dapat mendelegasikan."},
         "agents_defaults_max_concurrent_subagents": {"label": "Subagen bersamaan", "help": "Batas subagen yang berjalan bersamaan.\n\nJumlah maksimum subagen yang berjalan bersamaan."},
         "agents_defaults_max_tool_result_chars": {"label": "Panjang hasil", "help": "Batas karakter tiap hasil alat yang dikirim ke model.\n\nMembatasi keluaran alat yang disertakan dalam konteks model."},
         "agents_defaults_provider_retry_mode": {"label": "Terus mencoba", "help": "Ulangi setelah kesalahan yang dapat dipulihkan; nonaktifkan untuk percobaan standar.\n\nMencoba kembali permintaan ke model saat terjadi kesalahan sementara. Nonaktifkan untuk membatasi jumlah percobaan ulang."},

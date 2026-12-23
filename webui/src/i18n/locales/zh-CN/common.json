@@ -569,6 +569,7 @@
           "label": "子代理模型",
           "help": "新建子代理默认使用的模型\n\n保存后立即用于新任务，已创建任务保留原模型。主代理模型跟随当前会话。"
         },
+        "tools_subagent_allow_sync": {"label": "允许同步子 Agent", "help": "关闭后，新建子 Agent 只能后台运行；不支持后台结果的会话无法委派。"},
         "agents_defaults_max_concurrent_subagents": {
           "label": "并发上限",
           "help": "同时执行任务的子智能体数量上限"

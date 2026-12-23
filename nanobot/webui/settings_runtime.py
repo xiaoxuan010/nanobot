@@ -22,6 +22,7 @@ RUNTIME_CONFIG_PATHS = (
     "agents.defaults.max_tool_iterations",
     "agents.defaults.max_concurrent_subagents",
     "agents.defaults.subagent_model_preset",
+    "tools.subagent.allow_sync",
     "agents.defaults.max_tool_result_chars",
     "agents.defaults.provider_retry_mode",
     "agents.defaults.tool_hint_max_length",

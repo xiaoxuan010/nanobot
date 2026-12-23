@@ -109,6 +109,7 @@ def test_runtime_patch_persists_and_preserves_other_domains(tmp_path):
         "agents.defaults.timezone_mode": "manual",
         "agents.defaults.timezone": "Asia/Shanghai",
         "tools.exec.timeout": 0,
+        "tools.subagent.allow_sync": False,
         "tools.exec.allowed_env_keys": ["MY_TOKEN"],
         "tools.image_generation.save_dir": "images",
     }, local_browser=True, config_path=path)
@@ -116,6 +117,8 @@ def test_runtime_patch_persists_and_preserves_other_domains(tmp_path):
     assert saved.agents.defaults.max_tool_iterations == 71
     assert saved.agents.defaults.timezone == "Asia/Shanghai"
     assert saved.tools.exec.timeout == 0
+    assert saved.tools.subagent.allow_sync is False
+    assert payload["runtime_config"]["tools.subagent.allow_sync"] is False
     assert saved.tools.exec.allowed_env_keys == ["MY_TOKEN"]
     assert saved.providers.openai.api_key == "${PRIVATE_API_KEY}"
     assert saved.channels.telegram == {"token": "keep-me", "streaming": False}

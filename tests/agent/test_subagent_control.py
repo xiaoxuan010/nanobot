@@ -16,7 +16,12 @@ from nanobot.agent.memory import Consolidator
 from nanobot.agent.runner import AgentRunResult
 from nanobot.agent.subagent import SubagentManager
 from nanobot.agent.tools.base import Tool
-from nanobot.agent.tools.context import RequestContext, current_request_context, request_context
+from nanobot.agent.tools.context import (
+    RequestContext,
+    ToolContext,
+    current_request_context,
+    request_context,
+)
 from nanobot.agent.tools.registry import ToolRegistry, is_tool_error_result
 from nanobot.agent.tools.shell import ExecTool
 from nanobot.agent.tools.subagent import SubagentTool
@@ -532,6 +537,52 @@ async def test_empty_final_response_is_a_failure(tmp_path):
     assert "completed successfully" not in notice.content
     assert notice.metadata["subagent_state"] == "error"
     await manager.close()
+
+
+@pytest.mark.asyncio
+async def test_async_only_policy_returns_before_child_and_delivers_result(tmp_path):
+    manager, _, ctx = setup(tmp_path)
+    config = Config.model_validate({"tools": {"subagent": {"allowSync": False}}})
+    tool = SubagentTool.create(ToolContext(config=config.tools, workspace=str(tmp_path), subagent_manager=manager))
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def run(spec):
+        entered.set()
+        await release.wait()
+        return AgentRunResult(messages=[], final_content="verified")
+
+    manager.runner.run = run
+    try:
+        with request_context(ctx):
+            result = await asyncio.wait_for(tool.execute("create", task="verify", wait=True), timeout=5)
+        assert "started (id:" in result
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        assert manager.get_running_count() == 1
+        release.set()
+        await settled(manager)
+        notice = await asyncio.wait_for(manager.bus.consume_inbound(), timeout=5)
+        assert notice.metadata["subagent_state"] == "done"
+        assert "verified" in notice.content
+    finally:
+        release.set()
+        await manager.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("background,persist", [(False, True), (True, False)])
+async def test_async_only_policy_rejects_sessions_without_background_delivery(tmp_path, background, persist):
+    manager, _, ctx = setup(tmp_path)
+    ctx = RequestContext("cli", "oneshot", session_key="cli:oneshot", runtime=ctx.runtime,
+                         can_receive_background_results=background, persist_session=persist)
+    try:
+        with request_context(ctx):
+            result = await SubagentTool(manager, allow_sync=False).execute("create", task="verify")
+        assert is_tool_error_result(result)
+        assert "synchronous execution is disabled" in result
+        assert manager.get_running_count() == 0
+    finally:
+        await manager.close()
 
 
 @pytest.mark.asyncio

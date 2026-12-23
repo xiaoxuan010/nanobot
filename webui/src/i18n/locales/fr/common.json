@@ -551,6 +551,7 @@
           "label": "Modèle des sous-agents",
           "help": "Modèle par défaut des nouvelles tâches des sous-agents.\n\nLes changements s’appliquent immédiatement aux nouvelles tâches. Les tâches déjà créées conservent leur modèle. Le modèle parent suit la conversation actuelle."
         },
+        "tools_subagent_allow_sync": {"label": "Autoriser les sous-agents synchrones", "help": "Si désactivé, les nouveaux sous-agents s’exécutent en arrière-plan. Les sessions qui ne peuvent pas recevoir leurs résultats ne peuvent pas déléguer."},
         "agents_defaults_max_concurrent_subagents": {"label": "Sous-agents simultanés", "help": "Nombre maximal de sous-agents exécutés en même temps.\n\nNombre maximal de sous-agents exécutés en parallèle."},
         "agents_defaults_max_tool_result_chars": {"label": "Longueur du résultat", "help": "Limite de caractères par résultat d’outil envoyé au modèle.\n\nLimite la sortie des outils incluse dans le contexte du modèle."},
         "agents_defaults_provider_retry_mode": {"label": "Réessayer en continu", "help": "Réessayez les erreurs récupérables ; désactivez pour les tentatives standard.\n\nRelance les requêtes après une erreur temporaire du modèle. Désactivez cette option pour limiter le nombre de tentatives."},

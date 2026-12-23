@@ -569,6 +569,7 @@
           "label": "Subagent model",
           "help": "Default model for new subagent tasks.\n\nChanges apply immediately to new tasks. Tasks already created keep their model. The parent model follows the current conversation."
         },
+        "tools_subagent_allow_sync": {"label": "Allow synchronous subagents", "help": "When off, new subagents run in the background. Sessions that cannot receive background results cannot delegate."},
         "agents_defaults_max_concurrent_subagents": {
           "label": "Concurrent subagents",
           "help": "Maximum subagents running at once.\n\nMaximum number of subagents running at the same time."

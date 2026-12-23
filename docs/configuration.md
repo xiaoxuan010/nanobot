@@ -2592,6 +2592,7 @@ The deprecated `agents.defaults.failOnToolError` field is silently ignored when 
 | Option | Default | Description |
 |--------|---------|-------------|
 | `agents.defaults.maxConcurrentSubagents` | `4` | Maximum number of subagents that may run at the same time. Additional tasks wait for capacity. |
+| `tools.subagent.allowSync` | `true` | Allow synchronous subagent calls. Set to `false` to run new tasks in the background even if the model requests `wait: true`. Sessions without background result delivery cannot delegate while disabled. |
 
 
 ## Image Input Resolution

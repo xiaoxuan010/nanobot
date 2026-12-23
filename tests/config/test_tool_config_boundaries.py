@@ -35,6 +35,7 @@ class RuntimeImportBlocker(importlib.abc.MetaPathFinder):
             'nanobot.agent.tools.image_generation_config',
             'nanobot.agent.tools.self_config',
             'nanobot.agent.tools.shell_config',
+            'nanobot.agent.tools.subagent_config',
             'nanobot.agent.tools.web_config',
         }
         if fullname in config_modules:
@@ -52,6 +53,7 @@ from nanobot.config.schema import ModelPresetConfig
 
 config = Config.model_validate({'tools': {
     'exec': {'timeout': 37},
+    'subagent': {'allowSync': False},
     'imageGeneration': {
         'enabled': True,
         'extraHeaders': {'X-Image-Mode': 'test'},
@@ -61,6 +63,7 @@ config = Config.model_validate({'tools': {
 assert config.tools.exec.timeout == 37
 restored = Config.model_validate_json(config.model_dump_json(by_alias=True))
 assert restored.tools.exec.timeout == 37
+assert restored.tools.subagent.allow_sync is False
 assert restored.tools.image_generation.enabled is True
 assert restored.tools.image_generation.extra_headers == {'X-Image-Mode': 'test'}
 assert restored.tools.image_generation.extra_body == {
@@ -98,6 +101,7 @@ assert 'nanobot.agent.tools.shell' not in sys.modules
         ("image_generation", ("ImageGenerationToolConfig",)),
         ("self", ("MyToolConfig",)),
         ("shell", ("ExecToolConfig",)),
+        ("subagent", ("SubagentToolConfig",)),
         ("web", ("WebSearchConfig", "WebFetchConfig", "WebToolsConfig")),
     ],
 )

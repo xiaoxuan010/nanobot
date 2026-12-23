@@ -153,13 +153,14 @@ def test_tool_configs_import_the_shared_base_directly(source: str) -> None:
     ) == []
 
 
-def test_configuration_imports_the_six_tool_owned_config_contracts() -> None:
+def test_configuration_imports_tool_owned_config_contracts() -> None:
     source = (
         "from nanobot.agent.tools.cli_apps_config import CliAppsToolConfig\n"
         "from nanobot.agent.tools.filesystem_config import FileToolsConfig\n"
         "from nanobot.agent.tools.image_generation_config import ImageGenerationToolConfig\n"
         "from nanobot.agent.tools.self_config import MyToolConfig\n"
         "from nanobot.agent.tools.shell_config import ExecToolConfig\n"
+        "from nanobot.agent.tools.subagent_config import SubagentToolConfig\n"
         "from nanobot.agent.tools.web_config import WebToolsConfig\n"
     )
     assert find_violations(source, "nanobot.config.schema") == []

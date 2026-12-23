@@ -551,6 +551,7 @@
           "label": "Modelo de subagentes",
           "help": "Modelo predeterminado para nuevas tareas de subagentes.\n\nLos cambios se aplican de inmediato a las nuevas tareas. Las tareas ya creadas conservan su modelo. El modelo principal sigue la conversación actual."
         },
+        "tools_subagent_allow_sync": {"label": "Permitir subagentes síncronos", "help": "Al desactivar, los nuevos subagentes se ejecutan en segundo plano. Las sesiones que no pueden recibir sus resultados no pueden delegar."},
         "agents_defaults_max_concurrent_subagents": {"label": "Subagentes simultáneos", "help": "Máximo de subagentes ejecutándose a la vez.\n\nMáximo de subagentes que pueden ejecutarse a la vez."},
         "agents_defaults_max_tool_result_chars": {"label": "Longitud del resultado", "help": "Límite de caracteres por resultado de herramienta enviado al modelo.\n\nLimita la salida de las herramientas incluida en el contexto del modelo."},
         "agents_defaults_provider_retry_mode": {"label": "Seguir reintentando", "help": "Reintenta errores recuperables; desactívalo para usar reintentos estándar.\n\nVuelve a intentar las solicitudes al modelo tras un error temporal. Desactiva esta opción para limitar el número de reintentos."},

@@ -24,6 +24,7 @@ function runtimeSettings() {
     "tools.exec.sandbox_ro_binds": [],
     "tools.exec.sandbox_rw_binds": [],
     "agents.defaults.max_tool_iterations": 200,
+    "tools.subagent.allow_sync": true,
     "network.proxy": "http://localhost:8080",
     "tools.web.use_proxy": false,
   };
@@ -79,6 +80,17 @@ describe("Runtime configuration settings", () => {
     fireEvent.click(screen.getByRole("switch", { name: "Memory consolidation" }));
     await waitFor(() => expect(requestMutationMock).toHaveBeenCalledWith("settings.runtime_config.update", { values: { "agents.defaults.dream.enabled": false } }, 20_000));
     await waitFor(() => expect(screen.getByRole("switch", { name: "Memory consolidation" })).not.toBeChecked());
+  });
+
+  it("disables synchronous subagents through the runtime settings switch", async () => {
+    const payload = runtimeSettings();
+    requestMutationMock.mockResolvedValue({ ...payload, runtime_config: { ...payload.runtime_config, "tools.subagent.allow_sync": false } });
+    renderSettingsView({ initialSection: "advanced", initialSettings: payload });
+    const toggle = screen.getByRole("switch", { name: "Allow synchronous subagents" });
+    expect(toggle).toBeChecked();
+    fireEvent.click(toggle);
+    await waitFor(() => expect(requestMutationMock).toHaveBeenCalledWith("settings.runtime_config.update", { values: { "tools.subagent.allow_sync": false } }, 20_000));
+    await waitFor(() => expect(screen.getByRole("switch", { name: "Allow synchronous subagents" })).not.toBeChecked());
   });
 
   it("explains unavailable memory settings instead of rendering a blank page", () => {
