@@ -544,6 +544,10 @@ async def test_async_only_policy_returns_before_child_and_delivers_result(tmp_pa
     manager, _, ctx = setup(tmp_path)
     config = Config.model_validate({"tools": {"subagent": {"allowSync": False}}})
     tool = SubagentTool.create(ToolContext(config=config.tools, workspace=str(tmp_path), subagent_manager=manager))
+    registry = ToolRegistry()
+    registry.register(tool)
+    assert "wait" in SubagentTool(manager).parameters["properties"]
+    assert "wait" not in registry.get_definitions()[0]["function"]["parameters"]["properties"]
     entered = asyncio.Event()
     release = asyncio.Event()
 
@@ -555,7 +559,12 @@ async def test_async_only_policy_returns_before_child_and_delivers_result(tmp_pa
     manager.runner.run = run
     try:
         with request_context(ctx):
-            result = await asyncio.wait_for(tool.execute("create", task="verify", wait=True), timeout=5)
+            denied = await registry.execute("subagent", {"action": "create", "task": "verify", "wait": True})
+            assert is_tool_error_result(denied)
+            assert manager.get_running_count() == 0
+            result = await asyncio.wait_for(
+                registry.execute("subagent", {"action": "create", "task": "verify"}), timeout=5,
+            )
         assert "started (id:" in result
         await asyncio.wait_for(entered.wait(), timeout=5)
         assert manager.get_running_count() == 1

@@ -6,7 +6,7 @@ import json
 from typing import TYPE_CHECKING, Any
 
 from nanobot.agent.subagent import SubagentControlError
-from nanobot.agent.tools.base import Tool, ToolResult, tool_parameters
+from nanobot.agent.tools.base import Tool, ToolResult
 from nanobot.agent.tools.context import current_request_context, current_request_session_key
 from nanobot.agent.tools.schema import (
     BooleanSchema,
@@ -24,44 +24,50 @@ if TYPE_CHECKING:
     from nanobot.agent.tools.context import ToolContext
 
 
-@tool_parameters(tool_parameters_schema(
-    action=StringSchema(
-        "create starts a task; send queues a message; cancel requests an idempotent stop; "
-        "check returns task status, receipts, and results.",
-        enum=("create", "send", "cancel", "check"),
-    ),
-    task=StringSchema("Required for create: the task for the subagent to complete.", min_length=1),
-    label=StringSchema("Display label for create."),
-    model_preset=StringSchema(
-        "For create: omit or null to use the configured subagent default; an empty string uses "
-        "the parent model; otherwise use a preset name. Call check without task_id for available presets.",
-        nullable=True,
-    ),
-    temperature=NumberSchema(
-        description="Sampling temperature for create; inherits the selected model runtime if omitted.",
-        minimum=0.0,
-        maximum=2.0,
-    ),
-    wait=BooleanSchema(
-        description=(
-            "For create: true waits for the result if synchronous execution is allowed; "
-            "false runs in background with a completion notification. "
-            "Temporary sessions and hosts unable to receive background results require synchronous execution."
+def _subagent_parameters(allow_sync: bool) -> dict[str, Any]:
+    schema = tool_parameters_schema(
+        action=StringSchema(
+            "create starts a task; send queues a message; cancel requests an idempotent stop; "
+            "check returns task status, receipts, and results.",
+            enum=("create", "send", "cancel", "check"),
         ),
-        default=False,
-    ),
-    task_id=StringSchema(
-        "Full task ID returned by create. Required for send/cancel; optional for check. "
-        "Omit for check to list the current session's active and recently finished tasks.",
-        min_length=1,
-    ),
-    message=StringSchema(
-        "Required for send: text, at most 8192 UTF-8 bytes. Accepted means queued, not delivered. "
-        "Delivery receipts mean injected into the task transcript, not that the task acted on the message.",
-        max_length=8192,
-    ),
-    required=["action"],
-))
+        task=StringSchema("Required for create: the task for the subagent to complete.", min_length=1),
+        label=StringSchema("Display label for create."),
+        model_preset=StringSchema(
+            "For create: omit or null to use the configured subagent default; an empty string uses "
+            "the parent model; otherwise use a preset name. Call check without task_id for available presets.",
+            nullable=True,
+        ),
+        temperature=NumberSchema(
+            description="Sampling temperature for create; inherits the selected model runtime if omitted.",
+            minimum=0.0,
+            maximum=2.0,
+        ),
+        wait=BooleanSchema(
+            description=(
+                "For create: true waits for the result if synchronous execution is allowed; "
+                "false runs in background with a completion notification. "
+                "Temporary sessions and hosts unable to receive background results require synchronous execution."
+            ),
+            default=False,
+        ),
+        task_id=StringSchema(
+            "Full task ID returned by create. Required for send/cancel; optional for check. "
+            "Omit for check to list the current session's active and recently finished tasks.",
+            min_length=1,
+        ),
+        message=StringSchema(
+            "Required for send: text, at most 8192 UTF-8 bytes. Accepted means queued, not delivered. "
+            "Delivery receipts mean injected into the task transcript, not that the task acted on the message.",
+            max_length=8192,
+        ),
+        required=["action"],
+    )
+    if not allow_sync:
+        schema["properties"].pop("wait")
+    return schema
+
+
 class SubagentTool(Tool):
     """Manage the current session's private subagent tasks."""
 
@@ -92,11 +98,13 @@ class SubagentTool(Tool):
         return "subagent"
 
     @property
+    def parameters(self) -> dict[str, Any]:
+        return _subagent_parameters(self._allow_sync)
+
+    @property
     def description(self) -> str:
-        mode_hint = "" if self._allow_sync else "Only background execution is enabled; omit wait. "
         return (
             "Manage the current session's private subagent tasks. "
-            f"{mode_hint}"
             "Background results arrive automatically; avoid repeated polling. "
             "Check with a known task_id to read older results. "
             "Check without task_id to see the configured subagent default and available model presets. "
