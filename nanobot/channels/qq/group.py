@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from typing import TYPE_CHECKING, Any, cast
@@ -16,12 +17,16 @@ from nanobot.channels.napcat.group_agent import OBSERVATION_KEY, GroupMessage
 from nanobot.channels.napcat.group_context import prepare_group_context
 from nanobot.channels.napcat.group_rendering import render_group_messages
 from nanobot.security.workspace_access import current_tool_workspace
+from nanobot.utils.helpers import strip_think
 from nanobot.utils.prompt_templates import render_template
 
 if TYPE_CHECKING:
     from nanobot.session.manager import SessionManager
 
-Reply = Callable[[str, str, list[str], list[str]], Awaitable[None]]
+Reply = Callable[[str, str, list[str], list[str], list[str], str], Awaitable[list[str]]]
+Recall = Callable[[str], Awaitable[None]]
+Voice = Callable[[str, str, str | None], Awaitable[str]]
+Transcript = Callable[[GroupMessage], Awaitable[str]]
 PASSIVE_REPLY_SECONDS = 60 * 60
 
 
@@ -52,6 +57,20 @@ class QQGroupHistory:
     def observe(self, message: InboundMessage) -> None:
         for record in _records(message.metadata.get("context_metadata"), self.group_id):
             self.messages[record.message_id] = record
+
+    async def find(self, predicate: Callable[[GroupMessage], bool]) -> GroupMessage | None:
+        for record in self.messages.values():
+            if predicate(record):
+                return record
+        if self.sessions is None:
+            return None
+        def project(contexts: Iterator[dict[str, Any]]) -> GroupMessage | None:
+            for metadata in contexts:
+                for record in _records(metadata, self.group_id):
+                    if predicate(record):
+                        return record
+            return None
+        return await asyncio.to_thread(self.sessions.project_user_contexts, self.session_key, project)
 
     async def query(
         self, *, message_id: str = "", anchor: str = "", count: int = 50,
@@ -174,18 +193,20 @@ class HistoryTool(Tool):
 
 
 class PassiveReply(Tool):
-    def __init__(self, group_id: str, reply: Reply) -> None:
+    def __init__(self, group_id: str, reply: Reply, history: QQGroupHistory, *, name: str = "send_message") -> None:
         self.group_id = group_id
         self.reply = reply
+        self.history = history
+        self._name = name
         self.anchor: tuple[int, str] | None = None
 
     @property
     def name(self) -> str:
-        return "send_message"
+        return self._name
 
     @property
     def description(self) -> str:
-        return "Send text, images, or files to this QQ group. Set content to an empty string for attachment-only messages."
+        return ("Quote a previously observed message or a message sent by the bot. " if self.name == "reply_message" else "") + "Send text, images, or files to this QQ group. Use mentions to mention observed group members."
 
     @property
     def parameters(self) -> dict[str, Any]:
@@ -196,13 +217,15 @@ class PassiveReply(Tool):
                 "media": {"type": "array", "items": {"type": "string"}, "description": "Image paths or HTTP(S) image URLs."},
                 "files": {"type": "array", "items": {"type": "string"}, "description": "Local paths to send as files."},
                 "continue_response": {"type": "boolean", "default": False},
+                "mentions": {"type": "array", "items": {"type": "string"}},
+                **({"message_id": {"type": "string"}} if self.name == "reply_message" else {}),
             },
-            "required": ["content"],
+            "required": ["content"] + (["message_id"] if self.name == "reply_message" else []),
             "additionalProperties": False,
         }
 
     def observe(self, message: InboundMessage) -> None:
-        for record in message.metadata.get(OBSERVATION_KEY, []):
+        for record in [*message.metadata.get(OBSERVATION_KEY, []), *(r.wire() for r in _records(message.metadata.get("context_metadata"), self.group_id))]:
             if record["group_id"] != self.group_id or not record["targetable"]:
                 continue
             if self.anchor is None or record["time"] >= self.anchor[0]:
@@ -228,15 +251,22 @@ class PassiveReply(Tool):
         if not self.anchor or not self.anchor[1] or time.time() >= self.anchor[0] + PASSIVE_REPLY_SECONDS:
             return ToolResult("No current QQ passive reply target.", is_error=True, continue_response=False)
         try:
-            content = kwargs["content"].strip()
+            content = strip_think(kwargs["content"]).strip()
             media = self._resolve(kwargs.get("media") or [], allow_urls=True)
             files = self._resolve(kwargs.get("files") or [], allow_urls=False)
-            if not content and not media and not files:
+            mentions = cast(list[str], kwargs.get("mentions") or [])
+            for member in mentions:
+                if not re.fullmatch(r"[A-Za-z0-9_-]+", member) or not await self.history.find(lambda row: row.sender_id == member):
+                    raise ValueError("Mention target has not been observed in this group")
+            if not content and not media and not files and not mentions:
                 raise ValueError("A message requires text, images, or files")
-            await self.reply(self.anchor[1], content, media, files)
+            target = kwargs.get("message_id", "").removeprefix("#")
+            if self.name == "reply_message" and not target:
+                raise ValueError("A quote requires a target message ID")
+            ids = await self.reply(self.anchor[1], content, media, files, mentions, target)
         except (ValueError, PermissionError, OSError) as exc:
             return ToolResult(str(exc), is_error=True)
-        return ToolResult('{"status":"succeeded"}', continue_response=kwargs.get("continue_response", False))
+        return ToolResult(json.dumps({"status": "succeeded", "message_id": ids[-1] if ids else None, "message_ids": ids}), continue_response=kwargs.get("continue_response", False))
 
 
 class StaySilent(Tool):
@@ -266,24 +296,86 @@ def _history_registry(tools: ToolRegistry, history: QQGroupHistory, *, passive: 
     return registry
 
 
-def group_history_policy(message: InboundMessage, tools: ToolRegistry, history: QQGroupHistory) -> TurnPolicy:
-    history.observe(message)
-    return TurnPolicy(_history_registry(tools, history, passive=False), "", observe_input=history.observe,
-                      prepare_messages=prepare_group_context)
+class NativeAction(Tool):
+    _plugin_discoverable = False
+
+    def __init__(self, name: str, send: PassiveReply, recall: Recall,
+                 transcribe: Transcript, voice: Voice | None) -> None:
+        self._name = name
+        self.send = send
+        self.recall = recall
+        self.transcribe = transcribe
+        self.voice = voice
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    @property
+    def read_only(self) -> bool:
+        return self.name == "get_voice_transcript"
+
+    @property
+    def description(self) -> str:
+        return {
+            "recall_message": "Recall a message this bot sent to this QQ group within two minutes.",
+            "send_voice": "Synthesize text and send a native QQ voice message.",
+            "get_voice_transcript": "Transcribe a voice message observed in this QQ group.",
+        }[self.name]
+
+    @property
+    def parameters(self) -> dict[str, Any]:
+        properties: dict[str, Any] = {"message_id": {"type": "string"}}
+        required = ["message_id"]
+        if self.name == "send_voice":
+            properties = {"text": {"type": "string"}, "instruction": {"type": "string"}}
+            required = ["text"]
+        if not self.read_only:
+            properties["continue_response"] = {"type": "boolean", "default": False}
+        return {"type": "object", "properties": properties, "required": required, "additionalProperties": False}
+
+    async def execute(self, **kwargs: Any) -> ToolResult:
+        try:
+            if self.name == "get_voice_transcript":
+                target = kwargs["message_id"].removeprefix("#")
+                record = await self.send.history.find(lambda row: row.message_id == target)
+                if record is None:
+                    raise ValueError("Voice message not found in this group")
+                return ToolResult(json.dumps({"message_id": target, "transcript": await self.transcribe(record)}, ensure_ascii=False))
+            if self.name == "recall_message":
+                await self.recall(kwargs["message_id"].removeprefix("#"))
+                result = {"status": "succeeded"}
+            else:
+                if self.voice is None or not self.send.anchor or time.time() >= self.send.anchor[0] + PASSIVE_REPLY_SECONDS:
+                    raise ValueError("No current QQ passive reply target or speech synthesis unavailable")
+                result = {"status": "succeeded", "message_id": await self.voice(
+                    self.send.anchor[1], strip_think(kwargs["text"]).strip(), kwargs.get("instruction"))}
+            return ToolResult(json.dumps(result), continue_response=kwargs.get("continue_response", False))
+        except (ValueError, PermissionError, OSError, RuntimeError) as exc:
+            return ToolResult(str(exc), is_error=True)
 
 
-def passive_group_policy(
-    message: InboundMessage, group_id: str, tools: ToolRegistry, reply: Reply, history: QQGroupHistory,
+def group_policy(
+    message: InboundMessage, group_id: str, tools: ToolRegistry, reply: Reply,
+    history: QQGroupHistory, recall: Recall, transcribe: Transcript, voice: Voice | None,
+    *, passive: bool,
 ) -> TurnPolicy:
-    send = PassiveReply(group_id, reply)
+    send = PassiveReply(group_id, reply, history)
+    quote = PassiveReply(group_id, reply, history, name="reply_message")
     def observe(item: InboundMessage) -> None:
         send.observe(item)
+        quote.observe(item)
         history.observe(item)
     observe(message)
-    registry = _history_registry(tools, history, passive=True)
+    registry = _history_registry(tools, history, passive=passive)
     registry.register(send)
-    registry.register(StaySilent())
+    registry.register(quote)
+    for name in ("recall_message", "get_voice_transcript", "send_voice"):
+        if name != "send_voice" or voice is not None:
+            registry.register(NativeAction(name, send, recall, transcribe, voice))
+    if passive:
+        registry.register(StaySilent())
     return TurnPolicy(
-        registry, render_template("agent/qq_official_group_policy.md"),
-        tool_only_output=True, observe_input=observe, prepare_messages=prepare_group_context,
+        registry, render_template("agent/qq_official_group_policy.md") if passive else "",
+        tool_only_output=passive, observe_input=observe, prepare_messages=prepare_group_context,
     )

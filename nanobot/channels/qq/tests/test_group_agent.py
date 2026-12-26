@@ -423,3 +423,102 @@ async def test_mention_quote_image_and_local_history(gateway, tmp_path, monkeypa
     records = direct.metadata["context_metadata"]["qq_message"]
     assert records[0]["message_id"] == "quoted"
     assert records[0]["message"][-1]["data"]["local_path"] == picture.as_posix()
+
+@pytest.mark.asyncio
+async def test_native_quote_mention_and_recall(gateway):
+    channel, emit, api = gateway
+    await emit("older", message_scene={"ext": ["msg_idx=ref-older", "auth_token=not-retained"]})
+    observed = await batch(channel)
+    assert "auth_token" not in str(observed.metadata)
+    policy = channel.turn_policy(observed, observed.session_key, ToolRegistry())
+    await emit("newer", message_scene={"ext": ["msg_idx=ref-newer"]})
+    policy.observe_input(await batch(channel))
+    api._http.request.return_value = {"id": "sent", "ext_info": {"ref_idx": "ref-sent"}}
+    result = await policy.tools.get("reply_message").execute(
+        message_id="#older", content="hello", mentions=["member"])
+    assert not result.is_error
+    route, = api._http.request.call_args.args
+    assert route.method == "POST"
+    payload = api._http.request.call_args.kwargs["json"]
+    assert payload["msg_id"] == "newer" and payload["message_reference"] == {"message_id": "ref-older"}
+    assert payload["msg_type"] == 2
+    assert payload["markdown"]["content"] == '<qqbot-at-user id="member" /> hello'
+    api._http.request.return_value = {"id": "sent2", "ext_info": {"ref_idx": "ref-sent2"}}
+    assert not (await policy.tools.get("reply_message").execute(message_id="sent", content="again")).is_error
+    assert api._http.request.call_args.kwargs["json"]["message_reference"] == {"message_id": "ref-sent"}
+    count = api._http.request.await_count
+    assert (await policy.tools.get("recall_message").execute(message_id="older")).is_error
+    assert api._http.request.await_count == count
+    assert not (await policy.tools.get("recall_message").execute(message_id="#sent")).is_error
+    route, = api._http.request.call_args.args
+    assert route.method == "DELETE"
+    assert (await policy.tools.get("recall_message").execute(message_id="sent")).is_error
+    assert (await policy.tools.get("send_message").execute(content="hi", mentions=["unknown"])).is_error
+
+
+@pytest.mark.asyncio
+async def test_voice_download_and_native_send(gateway, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from nanobot.config.schema import Config
+
+    channel, emit, api = gateway
+    channel._media_root = tmp_path
+    voice_path = tmp_path / "voice.wav"
+    voice_path.write_bytes(b"wave")
+    channel._download_to_media_dir_chunked = AsyncMock(return_value=str(voice_path))
+    config = Config()
+    config.speech_synthesis.enabled = True
+    monkeypatch.setattr("nanobot.config.loader.load_config", lambda: config)
+    monkeypatch.setattr("nanobot.audio.synthesis.synthesize_speech",
+                         AsyncMock(return_value=SimpleNamespace(audio=b"wave")))
+    await emit("voice", content="", attachments=[{
+        "content_type": "voice", "filename": "voice.silk", "url": "https://example.invalid/voice.silk",
+        "voice_wav_url": "https://example.invalid/voice.wav", "asr_refer_text": "platform transcript",
+    }])
+    observed = await batch(channel)
+    channel._download_to_media_dir_chunked.assert_awaited_once_with(
+        "https://example.invalid/voice.wav", filename_hint="voice.wav")
+    policy = channel.turn_policy(observed, observed.session_key, ToolRegistry())
+    result = await policy.tools.get("get_voice_transcript").execute(message_id="voice")
+    assert not result.is_error
+    assert "platform transcript" in result
+    monkeypatch.setattr("nanobot.audio.transcription.resolve_transcription_config",
+                        lambda _: SimpleNamespace(enabled=True, configured=True, max_upload_mb=1))
+    transcribe = AsyncMock(return_value="local transcript")
+    monkeypatch.setattr("nanobot.audio.transcription.transcribe_audio_file", transcribe)
+    result = await policy.tools.get("get_voice_transcript").execute(message_id="voice")
+    assert "local transcript" in result
+    assert transcribe.call_args.args[0] == voice_path
+    api._http.request.return_value = {"file_info": "file-info"}
+    api.post_group_message.return_value = {"id": "voice-sent", "ext_info": {"ref_idx": "ref-voice"}}
+    assert not (await policy.tools.get("send_voice").execute(text="hello")).is_error
+    assert api._http.request.call_args.kwargs["json"]["file_type"] == 3
+    assert api.post_group_message.call_args.kwargs["msg_type"] == 7
+
+@pytest.mark.asyncio
+async def test_native_reply_through_agent_loop(gateway, tmp_path):
+    channel, emit, api = gateway
+    provider = MagicMock()
+    provider.generation = GenerationSettings()
+    provider.aclose = AsyncMock()
+    provider.can_resume_conversation_state.return_value = False
+    provider.estimate_prompt_tokens.return_value = (1000, "test")
+    provider.chat_stream_with_retry = AsyncMock(return_value=LLMResponse(content="", tool_calls=[
+        ToolCallRequest(id="reply", name="reply_message",
+                        arguments={"message_id": "#entry", "content": "response", "mentions": ["member"]}),
+    ]))
+    api._http.request.return_value = {"id": "reply-id", "ext_info": {"ref_idx": "ref-reply"}}
+    loop = AgentLoop(bus=channel.bus, provider=provider, workspace=tmp_path, model="test-model")
+    loop.turn_policy_provider = channel.turn_policy
+    channel._session_manager = loop.sessions
+    try:
+        await emit("entry", message_scene={"ext": ["msg_idx=ref-entry"]})
+        assert await loop._process_message(await batch(channel)) is None
+        payload = api._http.request.call_args.kwargs["json"]
+        assert payload["message_reference"] == {"message_id": "ref-entry"}
+        assert payload["markdown"]["content"] == '<qqbot-at-user id="member" /> response'
+        api.post_group_message.assert_not_awaited()
+    finally:
+        await loop.aclose()
+        await loop.sessions.state.aclose()

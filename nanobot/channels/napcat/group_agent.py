@@ -42,6 +42,7 @@ class GroupMessage:
     received_at_ns: int = field(default_factory=time.time_ns)
     role: str = ""
     title: str = ""
+    reference_id: str = ""
 
     @classmethod
     def parse(cls, raw: dict[str, Any], media: tuple[str, ...] = ()) -> GroupMessage:
@@ -62,6 +63,7 @@ class GroupMessage:
             segments, media, str(raw.get("real_seq") or ""),
             str(raw.get("group_name") or ""), raw.get("targetable", True) is True,
             role=str(sender.get("role") or ""), title=str(sender.get("title") or ""),
+            reference_id=str(raw.get("reference_id") or ""),
         )
 
     def wire(self) -> dict[str, Any]:
@@ -72,6 +74,7 @@ class GroupMessage:
             "message": self.segments,
             "real_seq": self.real_seq,
             "group_name": self.group_name, "targetable": self.targetable,
+            **({"reference_id": self.reference_id} if self.reference_id else {}),
         }
 
 

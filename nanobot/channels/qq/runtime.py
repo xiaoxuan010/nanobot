@@ -12,7 +12,7 @@ Outbound:
 - msg.media supports local paths, file:// paths, and http(s) URLs
 
 Notes:
-- QQ restricts many audio/video formats. We conservatively classify as image vs file.
+- Generic attachments are image vs file; group speech tools send native voice.
 - Attachment structures differ across botpy versions; we try multiple field candidates.
 """
 
@@ -29,7 +29,7 @@ import os
 import re
 import time
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import replace
 from datetime import datetime
@@ -50,7 +50,7 @@ from nanobot.bus.outbound_events import ContextCompactionEvent
 from nanobot.bus.queue import MessageBus
 from nanobot.channels.base import BaseChannel
 from nanobot.channels.napcat.group_agent import GroupAgentConfig, GroupMessage, GroupObserver
-from nanobot.channels.qq.group import QQGroupHistory, group_history_policy, passive_group_policy
+from nanobot.channels.qq.group import QQGroupHistory, Voice, group_policy
 from nanobot.config_base import Base
 from nanobot.runtime_context import (
     RUNTIME_CONTEXT_INPUT_META,
@@ -80,9 +80,9 @@ except ImportError:  # pragma: no cover
     BotWebSocket = None
     Route = None
 
-# QQ rich media file_type: 1=image, 4=file
-# (2=voice, 3=video are restricted; we only use image vs file)
+# QQ rich media file_type: 1=image, 2=video, 3=voice, 4=file
 QQ_FILE_TYPE_IMAGE = 1
+QQ_FILE_TYPE_VOICE = 3
 QQ_FILE_TYPE_FILE = 4
 _QQ_DIRECT_UPLOAD_BYTES = 3_750_000  # base64 fits the 5 MB request limit
 _QQ_MAX_UPLOAD_BYTES = 200_000_000
@@ -263,12 +263,18 @@ def _attachment_segments(raw: Mapping[str, Any]) -> list[dict[str, Any]]:
             continue
         item = cast(Mapping[str, Any], attachment)
         url = item.get("url")
-        if not isinstance(url, str) or not url:
-            continue
         filename = str(item.get("filename") or "")
         content_type = str(item.get("content_type") or "")
-        kind = "image" if content_type.startswith("image/") or _is_image_name(filename) else "file"
-        result.append({"type": kind, "data": {"url": url, "filename": filename, "content_type": content_type}})
+        voice = content_type == "voice" or content_type.startswith("audio/")
+        if voice and isinstance(item.get("voice_wav_url"), str) and item["voice_wav_url"]:
+            url = item["voice_wav_url"]
+            filename = str(Path(filename or "voice").with_suffix(".wav"))
+        asr = item.get("asr_refer_text")
+        if (not isinstance(url, str) or not url) and not (voice and isinstance(asr, str) and asr):
+            continue
+        kind = "record" if voice else "image" if content_type.startswith("image/") or _is_image_name(filename) else "file"
+        result.append({"type": kind, "data": {"url": url or "", "filename": filename, "content_type": content_type,
+                       **({"asr_refer_text": asr[:4096]} if voice and isinstance(asr, str) else {})}})
     return result
 
 
@@ -404,7 +410,7 @@ class QQConfig(Base):
     download_chunk_size: int = 1024 * 256
     download_max_bytes: int = 1024 * 1024 * 200
 
-    # QQ's C2C/group message API has no edit or recall endpoint, so automatic
+    # QQ has no message editing, and recall has a limited window, so automatic
     # notices would land as separate permanent messages (#5784). Unset inherits
     # the global policy (off by default); explicit legacy true/false still override it.
     show_compaction_notices: bool | None = None
@@ -437,6 +443,7 @@ class QQChannel(BaseChannel):
         self._processed_ids: deque[str] = deque(maxlen=1000)
         self._msg_seq: int = 1  # used to avoid QQ API dedup
         self._chat_type_cache: dict[str, str] = {}
+        self._sent_messages: dict[tuple[str, str], tuple[float, str]] = {}
         # The onboarding flow constructs a channel before a bus exists.
         self.group_observer = QQGroupObserver(
             config.group_agent, self.name, lambda batch: self.bus.publish_inbound(batch),
@@ -589,12 +596,17 @@ class QQChannel(BaseChannel):
         is_group: bool,
         msg_id: str | None,
         content: str,
-    ) -> None:
+        *,
+        mentions: list[str] | None = None,
+        reference_id: str = "",
+    ) -> str | None:
         if not self._client:
-            return
+            return None
 
         self._msg_seq += 1
-        use_markdown = self.config.msg_format == "markdown"
+        use_markdown = bool(mentions) or self.config.msg_format == "markdown"
+        if mentions:
+            content = " ".join(f'<qqbot-at-user id="{member}" />' for member in mentions) + " " + content
         payload: dict[str, Any] = {
             "msg_type": 2 if use_markdown else 0,
             "msg_id": msg_id,
@@ -606,9 +618,32 @@ class QQChannel(BaseChannel):
             payload["content"] = content
 
         if is_group:
-            await self._client.api.post_group_message(group_openid=chat_id, **payload)
+            return await self._post_group_delivery(chat_id, payload, reference_id)
+        await self._client.api.post_c2c_message(openid=chat_id, **payload)
+        return None
+
+    async def _post_group_delivery(self, group_id: str, payload: dict[str, Any], reference_id: str = "") -> str | None:
+        if not self._client:
+            raise ChannelNotReadyError("QQ client not initialized")
+        if reference_id:
+            route = cast(Any, Route)("POST", "/v2/groups/{group_openid}/messages", group_openid=group_id)
+            response: object = await self._client.api._http.request(
+                route, json={**payload, "message_reference": {"message_id": reference_id}},
+            )
         else:
-            await self._client.api.post_c2c_message(openid=chat_id, **payload)
+            response = await self._client.api.post_group_message(group_openid=group_id, **payload)
+        if not isinstance(response, dict):
+            return None
+        result = cast(dict[str, Any], response)
+        message_id = result.get("id")
+        if not isinstance(message_id, str) or not message_id:
+            return None
+        ext = result.get("ext_info")
+        ref = cast(dict[str, Any], ext).get("ref_idx") if isinstance(ext, dict) else None
+        self._sent_messages[group_id, message_id] = (time.time(), ref if isinstance(ref, str) else "")
+        while len(self._sent_messages) > 1000:
+            self._sent_messages.pop(next(iter(self._sent_messages)))
+        return message_id
 
     async def _send_media(
         self,
@@ -618,6 +653,8 @@ class QQChannel(BaseChannel):
         is_group: bool,
         *,
         file_type: int | None = None,
+        reference_id: str = "",
+        receipts: list[str] | None = None,
     ) -> bool:
         if not self._client:
             return False
@@ -626,9 +663,17 @@ class QQChannel(BaseChannel):
         if not data or not filename:
             return False
 
+        return await self._send_media_bytes(chat_id, data, filename, msg_id, is_group,
+                                            file_type or _guess_send_file_type(filename), reference_id, receipts)
+
+    async def _send_media_bytes(
+        self, chat_id: str, data: bytes, filename: str, msg_id: str | None,
+        is_group: bool, file_type: int, reference_id: str = "", receipts: list[str] | None = None,
+    ) -> bool:
+        if not self._client:
+            return False
         try:
-            file_type = file_type or _guess_send_file_type(filename)
-            if len(data) > _QQ_MAX_UPLOAD_BYTES:
+            if not data or len(data) > _QQ_MAX_UPLOAD_BYTES:
                 return False
             if len(data) > _QQ_DIRECT_UPLOAD_BYTES:
                 media_obj = await self._post_multipartfile(chat_id, is_group, file_type, data, filename)
@@ -646,13 +691,11 @@ class QQChannel(BaseChannel):
 
             self._msg_seq += 1
             if is_group:
-                await self._client.api.post_group_message(
-                    group_openid=chat_id,
-                    msg_type=7,
-                    msg_id=msg_id,
-                    msg_seq=self._msg_seq,
-                    media=media_obj,
-                )
+                sent_id = await self._post_group_delivery(chat_id, {
+                    "msg_type": 7, "msg_id": msg_id, "msg_seq": self._msg_seq, "media": media_obj,
+                }, reference_id)
+                if sent_id and receipts is not None:
+                    receipts.append(sent_id)
             else:
                 await self._client.api.post_c2c_message(
                     openid=chat_id,
@@ -761,7 +804,7 @@ class QQChannel(BaseChannel):
         # Only pass file_name for non-image types (file_type=4).
         # Passing file_name for images causes QQ client to render them as
         # file attachments instead of inline images.
-        if file_type != QQ_FILE_TYPE_IMAGE and file_name:
+        if file_type == QQ_FILE_TYPE_FILE and file_name:
             payload["file_name"] = file_name
 
         route_class = cast(Any, Route)
@@ -842,6 +885,7 @@ class QQChannel(BaseChannel):
             timestamp=int(datetime.fromisoformat(data["timestamp"]).timestamp()),
             name=_group_display_name(author) or sender,
             segments=segments,
+            reference_id=_flatten_scene_ext(data.get("message_scene")).get("msg_idx", ""),
         )
         self._processed_ids.append(message_id)
         self.group_observer.channel = self.name
@@ -852,12 +896,12 @@ class QQChannel(BaseChannel):
         media: list[str] = []
         for segment in message.segments:
             kind = segment["type"]
-            if kind not in {"image", "file"}:
+            if kind not in {"image", "file", "record"}:
                 segments.append(segment)
                 continue
             data = dict(segment["data"])
             url = data.pop("url", "")
-            path = await self._download_to_media_dir_chunked(url, filename_hint=data.get("filename", ""))
+            path = await self._download_to_media_dir_chunked(url, filename_hint=data.get("filename", "")) if url else None
             if path:
                 data["local_path"] = path
                 if kind == "image":
@@ -873,22 +917,91 @@ class QQChannel(BaseChannel):
         if not self.group_observer.enabled(group_id):
             raise PermissionError("QQ group observation is disabled for this group")
         history = QQGroupHistory(group_id, session_key, self._session_manager)
-        if not message.chat_id.startswith("group:"):
-            return group_history_policy(message, tools, history) if self._session_manager else None
+        passive = message.chat_id.startswith("group:")
+        if not passive and not self._session_manager:
+            return None
 
-        async def reply(message_id: str, content: str, media: list[str], files: list[str]) -> None:
+        async def reply(message_id: str, content: str, media: list[str], files: list[str],
+                        mentions: list[str], target: str) -> list[str]:
             if not self._client:
                 raise ChannelNotReadyError("QQ client not initialized")
-            for ref in media:
-                if not await self._send_media(group_id, ref, message_id, True, file_type=QQ_FILE_TYPE_IMAGE):
-                    raise ValueError("QQ image send failed")
-            for ref in files:
-                if not await self._send_media(group_id, ref, message_id, True, file_type=QQ_FILE_TYPE_FILE):
-                    raise ValueError("QQ file send failed")
-            if content:
-                await self._send_text_only(group_id, True, message_id, content)
+            reference_id = ""
+            if target:
+                sent = self._sent_messages.get((group_id, target))
+                record = await history.find(lambda row: row.message_id == target) if not sent else None
+                reference_id = sent[1] if sent else record.reference_id if record and record.targetable else ""
+                if not reference_id:
+                    raise ValueError("This message has no QQ reference index in this group")
+            receipts: list[str] = []
+            for refs, file_type in ((media, QQ_FILE_TYPE_IMAGE), (files, QQ_FILE_TYPE_FILE)):
+                for ref in refs:
+                    if not await self._send_media(group_id, ref, message_id, True, file_type=file_type,
+                                                  reference_id=reference_id, receipts=receipts):
+                        raise ValueError("QQ attachment send failed")
+            if content or mentions:
+                sent_id = await self._send_text_only(group_id, True, message_id, content,
+                                                     mentions=mentions, reference_id=reference_id)
+                if sent_id:
+                    receipts.append(sent_id)
+            return receipts
 
-        return passive_group_policy(message, group_id, tools, reply, history)
+        async def recall(message_id: str) -> None:
+            sent = self._sent_messages.get((group_id, message_id))
+            if not sent or time.time() >= sent[0] + 120:
+                raise ValueError("Only known messages sent by this bot in this group within two minutes can be recalled")
+            if not self._client:
+                raise ChannelNotReadyError("QQ client not initialized")
+            route = cast(Any, Route)("DELETE", "/v2/groups/{group_openid}/messages/{message_id}",
+                                     group_openid=group_id, message_id=message_id)
+            await self._client.api._http.request(route)
+            self._sent_messages.pop((group_id, message_id), None)
+
+        from nanobot.audio.synthesis import synthesize_speech
+        from nanobot.config.loader import load_config
+
+        speech = load_config().speech_synthesis
+        voice: Voice | None = None
+        if speech.enabled:
+            async def send_voice(anchor: str, text: str, instruction: str | None) -> str:
+                if not text.strip():
+                    raise ValueError("A voice message requires text")
+                audio = await synthesize_speech(text, speech, instruction=instruction)
+                receipts: list[str] = []
+                if not await self._send_media_bytes(group_id, audio.audio, "voice.wav", anchor, True,
+                                                    QQ_FILE_TYPE_VOICE, receipts=receipts):
+                    raise ValueError("QQ voice send failed")
+                if not receipts:
+                    raise RuntimeError("QQ voice sent without message receipt")
+                return receipts[0]
+            voice = send_voice
+        return group_policy(message, group_id, tools, reply, history, recall,
+                            self._transcribe_group_voice, voice, passive=passive)
+
+    async def _transcribe_group_voice(self, message: GroupMessage) -> str:
+        from nanobot.audio.transcription import resolve_transcription_config, transcribe_audio_file
+        from nanobot.config.loader import load_config
+
+        config = resolve_transcription_config(load_config())
+        transcripts: list[str] = []
+        for segment in message.segments:
+            if segment.get("type") != "record":
+                continue
+            info = segment["data"]
+            path = Path(info["local_path"]) if info.get("local_path") else None
+            if (config.enabled and config.configured and path and path.is_file()
+                    and path.resolve().is_relative_to(self._media_root.resolve())
+                    and path.stat().st_size <= config.max_upload_mb * 1024 * 1024):
+                text = (await transcribe_audio_file(path, config)).strip()
+                if text:
+                    transcripts.append(text)
+                    continue
+            if info.get("asr_refer_text"):
+                transcripts.append(f"[QQ ASR] {info['asr_refer_text']}")
+            else:
+                raise ValueError("Voice audio or configured transcription is unavailable")
+        if not transcripts:
+            raise ValueError("This message contains no voice attachments")
+        return "\n".join(transcripts)
 
     async def _on_message(self, data: object, is_group: bool = False) -> None:
         try:
@@ -948,12 +1061,15 @@ class QQChannel(BaseChannel):
                 and re.fullmatch(r"<@[A-Za-z0-9_-]+>[ \t]*/model", content, re.IGNORECASE)
             ):
                 content = "/model"
+            if raw.get("attachments"):
+                from types import SimpleNamespace
+                attachments = [SimpleNamespace(**segment["data"]) for segment in _attachment_segments(raw)]
             media_paths, recv_lines, att_meta = await self._handle_attachments(attachments)
             if quote is not None:
                 quoted_attachments = _attachment_segments(quote)
                 for segment in quoted_attachments:
                     info = segment["data"]
-                    path = await self._download_to_media_dir_chunked(info["url"], filename_hint=info["filename"])
+                    path = await self._download_to_media_dir_chunked(info["url"], filename_hint=info["filename"]) if info["url"] else None
                     if path:
                         media_paths.append(path)
                     att_meta.append({**info, "saved_path": path})
@@ -992,11 +1108,14 @@ class QQChannel(BaseChannel):
                 for info in att_meta:
                     path = info.get("saved_path")
                     filename = str(info.get("filename") or "")
-                    kind = "image" if str(info.get("content_type", "")).startswith("image/") or _is_image_name(filename) else "file"
-                    segments.append({"type": kind, "data": {"filename": filename, "local_path": path}})
+                    ctype = str(info.get("content_type", ""))
+                    kind = "record" if ctype == "voice" or ctype.startswith("audio/") else "image" if ctype.startswith("image/") or _is_image_name(filename) else "file"
+                    segments.append({"type": kind, "data": {"filename": filename, "local_path": path,
+                                     **({"asr_refer_text": info["asr_refer_text"]} if info.get("asr_refer_text") else {})}})
                 record = GroupMessage(
                     message_id, chat_id, user_id, observed_at,
                     _group_display_name(raw.get("author")) or user_id, segments,
+                    reference_id=_flatten_scene_ext(raw.get("message_scene")).get("msg_idx", ""),
                 )
                 group_metadata = {"context_metadata": {"qq_message": [record.wire()]}}
             await self._handle_message(
@@ -1022,7 +1141,7 @@ class QQChannel(BaseChannel):
 
     async def _handle_attachments(
         self,
-        attachments: list[object],
+        attachments: Sequence[object],
     ) -> tuple[list[str], list[str], list[dict[str, Any]]]:
         media_paths: list[str] = []
         recv_lines: list[str] = []
@@ -1037,7 +1156,7 @@ class QQChannel(BaseChannel):
             ctype = getattr(att, "content_type", None) or ""
 
             self.logger.info("Downloading file: {}", filename or url)
-            local_path = await self._download_to_media_dir_chunked(url, filename_hint=filename)
+            local_path = await self._download_to_media_dir_chunked(url, filename_hint=filename) if url or ctype != "voice" else None
 
             att_meta.append(
                 {
@@ -1045,6 +1164,7 @@ class QQChannel(BaseChannel):
                     "filename": filename,
                     "content_type": ctype,
                     "saved_path": local_path,
+                    **({"asr_refer_text": getattr(att, "asr_refer_text")} if getattr(att, "asr_refer_text", None) else {}),
                 }
             )
 
