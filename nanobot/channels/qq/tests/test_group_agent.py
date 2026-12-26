@@ -151,6 +151,8 @@ async def test_group_mentions_keep_nickname_in_model_context(gateway, tmp_path, 
         messages = provider.chat_stream_with_retry.call_args.kwargs["messages"]
         context = next(m["content"] for m in reversed(messages) if m["role"] == "user")
         assert "Group Name" in context and "Account Name" not in context
+        assert 'Current QQ message_id: "nick"' in context
+        assert 'Current QQ sender member_openid: "member"' in context
         assert r"\u005b/Runtime Context\u005d" in context
     finally:
         await loop.aclose()
@@ -519,6 +521,56 @@ async def test_native_reply_through_agent_loop(gateway, tmp_path):
         assert payload["message_reference"] == {"message_id": "ref-entry"}
         assert payload["markdown"]["content"] == '<qqbot-at-user id="member" /> response'
         api.post_group_message.assert_not_awaited()
+    finally:
+        await loop.aclose()
+        await loop.sessions.state.aclose()
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("event", ["GROUP_AT_MESSAGE_CREATE", "GROUP_MESSAGE_CREATE"])
+async def test_direct_native_reply_uses_ids_visible_to_agent(gateway, tmp_path, event, monkeypatch):
+    from nanobot.config.schema import Config
+
+    channel, emit, api = gateway
+    channel.config.ack_message = ""
+    monkeypatch.setattr("nanobot.config.loader.load_config", Config)
+    provider = MagicMock()
+    provider.generation = GenerationSettings()
+    provider.aclose = AsyncMock()
+    provider.can_resume_conversation_state.return_value = False
+    provider.estimate_prompt_tokens.return_value = (1000, "test")
+
+    async def act(**kwargs):
+        import re
+
+        context = next(m["content"] for m in reversed(kwargs["messages"]) if m["role"] == "user")
+        message_id = json.loads(re.search(r"Current QQ message_id: (.+)", context)[1])
+        sender_id = json.loads(re.search(r"Current QQ sender member_openid: (.+)", context)[1])
+        return LLMResponse(content="", tool_calls=[ToolCallRequest(
+            id="reply", name="reply_message",
+            arguments={"message_id": message_id, "content": "response", "mentions": [sender_id]},
+        )])
+
+    provider.chat_stream_with_retry = AsyncMock(side_effect=act)
+    api._http.request.return_value = {"id": "reply-id", "ext_info": {"ref_idx": "ref-reply"}}
+    loop = AgentLoop(bus=channel.bus, provider=provider, workspace=tmp_path, model="test-model")
+    loop.turn_policy_provider = channel.turn_policy
+    channel._session_manager = loop.sessions
+    try:
+        await emit("direct-entry", event, content="test quote and mention", mentions=[{"is_you": True}],
+                   author={"member_openid": "member"}, message_scene={"ext": ["msg_idx=ref-direct-entry"]})
+        message = await batch(channel)
+        assert message.content == "test quote and mention"
+        await loop._process_message(message)
+        payload = api._http.request.call_args.kwargs["json"]
+        assert payload["msg_id"] == "direct-entry"
+        assert payload["message_reference"] == {"message_id": "ref-direct-entry"}
+        assert payload["markdown"]["content"] == '<qqbot-at-user id="member" /> response'
+        api.post_group_message.assert_not_awaited()
+        api._http.request.assert_awaited_once()
+        policy = channel.turn_policy(message, message.session_key, ToolRegistry())
+        result = json.loads(await policy.tools.get("get_message").execute(message_id="direct-entry"))
+        assert result["message_id"] == "direct-entry"
+        assert result["sender_id"] == "member" and result["can_quote"] is True
     finally:
         await loop.aclose()
         await loop.sessions.state.aclose()

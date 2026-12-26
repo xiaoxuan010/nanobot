@@ -93,7 +93,8 @@ class QQGroupHistory:
                 scanned += 1
                 if message_id:
                     if record.message_id == message_id:
-                        return {"message": render_group_messages([record])}
+                        return {"message": render_group_messages([record]), "message_id": record.message_id,
+                                "sender_id": record.sender_id, "can_quote": bool(record.reference_id and record.targetable)}
                     continue
                 if not past_anchor:
                     if record.message_id == anchor:
@@ -166,7 +167,7 @@ class HistoryTool(Tool):
     def parameters(self) -> dict[str, Any]:
         properties: dict[str, Any] = {}
         if self.name == "get_message":
-            properties["message_id"] = {"type": "string"}
+            properties["message_id"] = {"type": "string", "description": "Exact QQ message_id from current message metadata or group history (leading # optional)."}
         else:
             properties.update({
                 "anchor": {"type": "string"},
@@ -206,7 +207,7 @@ class PassiveReply(Tool):
 
     @property
     def description(self) -> str:
-        return ("Quote a previously observed message or a message sent by the bot. " if self.name == "reply_message" else "") + "Send text, images, or files to this QQ group. Use mentions to mention observed group members."
+        return ("Quote the current message, an observed earlier message, or a message sent by the bot. " if self.name == "reply_message" else "") + "Send text, images, or files to this QQ group. Use mentions with exact member_openid / sender_id to mention observed group members."
 
     @property
     def parameters(self) -> dict[str, Any]:
@@ -217,8 +218,9 @@ class PassiveReply(Tool):
                 "media": {"type": "array", "items": {"type": "string"}, "description": "Image paths or HTTP(S) image URLs."},
                 "files": {"type": "array", "items": {"type": "string"}, "description": "Local paths to send as files."},
                 "continue_response": {"type": "boolean", "default": False},
-                "mentions": {"type": "array", "items": {"type": "string"}},
-                **({"message_id": {"type": "string"}} if self.name == "reply_message" else {}),
+                "mentions": {"type": "array", "items": {"type": "string"},
+                             "description": "Exact member_openid / sender_id of each observed group member, from current message metadata or group history; not a display name or QQ number."},
+                **({"message_id": {"type": "string", "description": "Exact QQ message_id from current message metadata, group history, or send receipt (leading # optional)."}} if self.name == "reply_message" else {}),
             },
             "required": ["content"] + (["message_id"] if self.name == "reply_message" else []),
             "additionalProperties": False,
