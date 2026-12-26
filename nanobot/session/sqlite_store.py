@@ -636,6 +636,20 @@ class SqliteSessionStore:
             finally:
                 rows.close()
 
+    def project_user_contexts(self, key: str, project: Callable[[Iterator[dict[str, Any]]], _T]) -> _T:
+        """Stream user message context metadata without loading image or tool bodies."""
+        with self.transaction(write=False) as db:
+            rows = db.execute(
+                """SELECT json_extract(record, '$.context_metadata') FROM messages
+                   WHERE session_key=? AND json_extract(record, '$.role')='user'
+                   AND json_type(record, '$.context_metadata')='object' ORDER BY position DESC""",
+                (key,),
+            )
+            try:
+                return project((_object(row[0]) for row in rows))
+            finally:
+                rows.close()
+
     def project_session_handle_names(
         self, project: Callable[[Iterator[tuple[str, object]]], _T],
     ) -> _T:

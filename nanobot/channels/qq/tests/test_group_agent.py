@@ -1,6 +1,7 @@
 """Offline QQ gateway dispatch through the real SDK and channel turn policy."""
 
 import asyncio
+import base64
 import json
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
@@ -8,9 +9,11 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from nanobot.agent.loop import AgentLoop
+from nanobot.agent.tools.context import RequestContext, request_context
 from nanobot.agent.tools.registry import ToolRegistry
 from nanobot.bus.events import InboundMessage, OutboundMessage
 from nanobot.bus.queue import MessageBus
+from nanobot.channels.napcat.group_rendering import inline_text
 from nanobot.channels.qq.runtime import QQChannel, _make_bot_class
 from nanobot.config.schema import ModelPresetConfig
 from nanobot.providers.base import GenerationSettings, LLMResponse, ToolCallRequest
@@ -301,3 +304,122 @@ async def test_model_decides_from_group_context(gateway, tmp_path, action):
     finally:
         await loop.aclose()
         await loop.sessions.state.aclose()
+
+
+@pytest.mark.asyncio
+async def test_receive_all_image_is_native_model_input_and_available_in_later_history(gateway, tmp_path, monkeypatch):
+    channel, emit, api = gateway
+    picture = tmp_path / "picture.png"
+    picture.write_bytes(base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aPU8AAAAASUVORK5CYII="
+    ))
+    download = AsyncMock(return_value=str(picture))
+    monkeypatch.setattr(channel, "_download_to_media_dir_chunked", download)
+    provider = MagicMock()
+    provider.generation = GenerationSettings()
+    provider.aclose = AsyncMock()
+    provider.can_resume_conversation_state.return_value = False
+    provider.estimate_prompt_tokens.return_value = (1000, "test")
+    provider.chat_stream_with_retry = AsyncMock(return_value=LLMResponse(
+        content="", tool_calls=[ToolCallRequest(id="silent", name="stay_silent", arguments={})],
+    ))
+    loop = AgentLoop(bus=channel.bus, provider=provider, workspace=tmp_path, model="test-model")
+    loop.turn_policy_provider = channel.turn_policy
+    channel._session_manager = loop.sessions
+    try:
+        await emit("picture", content="", attachments=[{
+            "url": "https://example.com/picture", "filename": "picture.png", "content_type": "image/png",
+        }])
+        observed = await batch(channel)
+        assert observed.media == [str(picture)]
+        assert "picture.png" in observed.content and "#picture" in observed.content
+        assert "https://example.com" not in observed.content
+        assert await loop._process_message(observed) is None
+        messages = provider.chat_stream_with_retry.call_args.kwargs["messages"]
+        content = next(m["content"] for m in reversed(messages) if m["role"] == "user")
+        assert any(b.get("type") == "image_url" and b["image_url"]["url"].startswith("data:image/png;base64,") for b in content)
+        assert any("[Image #1]" in b.get("text", "") for b in content)
+        assert api.post_group_message.await_count == 0
+        download.assert_awaited_once()
+
+        await emit("later")
+        later = await batch(channel)
+        policy = channel.turn_policy(later, later.session_key, loop.tools)
+        result = await policy.tools.execute("get_message", {"message_id": "picture"})
+        assert not result.is_error and inline_text(str(picture)) in json.loads(result)["message"]
+        result = await policy.tools.execute("search_chat_history", {"keyword": "picture.png"})
+        assert not result.is_error and "#picture" in json.loads(result)["messages"]
+        with request_context(RequestContext("qq", later.chat_id, workspace=tmp_path)):
+            read = await policy.tools.execute("read_file", {"path": picture.as_posix()})
+        assert isinstance(read, list)
+        assert any(block["type"] == "image_url" for block in read)
+        assert download.await_count == 1
+    finally:
+        await loop.aclose()
+        await loop.sessions.state.aclose()
+
+
+@pytest.mark.asyncio
+async def test_receive_all_quote_attachments_and_file_only_message(gateway, tmp_path, monkeypatch):
+    channel, emit, _ = gateway
+    image = tmp_path / "quoted.jpg"
+    document = tmp_path / "report.pdf"
+    download = AsyncMock(side_effect=[image.as_posix(), document.as_posix()])
+    monkeypatch.setattr(channel, "_download_to_media_dir_chunked", download)
+    await emit("quote", content="look", message_scene={"ext": ["ref_msg_idx=ref"]}, msg_elements=[{
+        "msg_idx": "ref", "content": "", "attachments": [{
+            "url": "https://example.com/image", "filename": "quoted.jpg", "content_type": "image/jpeg",
+        }],
+    }])
+    await emit("file", content="", attachments=[{
+        "url": "https://example.com/document", "filename": "report.pdf", "content_type": "file",
+    }])
+    observed = await batch(channel)
+    assert observed.media == [image.as_posix()]
+    assert "[Quoted attachments]" in observed.content
+    assert document.as_posix() in observed.content and "#file" in observed.content
+    assert "https://example.com" not in observed.content
+
+
+@pytest.mark.asyncio
+async def test_passive_group_send_image_and_file_only(gateway, tmp_path):
+    channel, emit, api = gateway
+    image = tmp_path / "picture.png"
+    image.write_bytes(b"image test")
+    document = tmp_path / "report.txt"
+    document.write_text("report", encoding="utf-8")
+    api._http.request = AsyncMock(side_effect=[{"file_info": "img"}, {"file_info": "file"}])
+    await emit("anchor")
+    observed = await batch(channel)
+    policy = channel.turn_policy(observed, observed.session_key, ToolRegistry())
+    with request_context(RequestContext("qq", observed.chat_id, workspace=tmp_path)):
+        result = await policy.tools.execute("send_message", {
+            "content": "", "media": [str(image)], "files": [str(document)],
+        })
+    assert not result.is_error
+    uploads = [call.kwargs["json"] for call in api._http.request.await_args_list]
+    assert [upload["file_type"] for upload in uploads] == [1, 4]
+    assert uploads[1]["file_name"] == "report.txt"
+    sends = [call.kwargs for call in api.post_group_message.await_args_list]
+    assert [send["media"]["file_info"] for send in sends] == ["img", "file"]
+    assert all(send["msg_id"] == "anchor" and send["msg_type"] == 7 for send in sends)
+
+@pytest.mark.asyncio
+async def test_mention_quote_image_and_local_history(gateway, tmp_path, monkeypatch):
+    channel, emit, _ = gateway
+    picture = tmp_path / "quoted.png"
+    download = AsyncMock(return_value=picture.as_posix())
+    monkeypatch.setattr(channel, "_download_to_media_dir_chunked", download)
+    await emit("quoted", "GROUP_AT_MESSAGE_CREATE", content="what is this?",
+               message_scene={"ext": ["ref_msg_idx=ref"]}, msg_elements=[{
+                   "msg_idx": "ref", "content": "", "attachments": [{
+                       "url": "https://example.com/img", "filename": "quoted.png", "content_type": "image/png",
+                   }],
+               }])
+    direct = await batch(channel)
+    assert direct.media == [picture.as_posix()]
+    assert "Quoted attachment" in direct.content
+    assert direct.chat_id == "room" and direct.session_key == "qq:group:room"
+    records = direct.metadata["context_metadata"]["qq_message"]
+    assert records[0]["message_id"] == "quoted"
+    assert records[0]["message"][-1]["data"]["local_path"] == picture.as_posix()

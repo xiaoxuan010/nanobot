@@ -58,6 +58,8 @@ def _segment(segment: dict[str, Any]) -> str:
         source = data.get("local_path") or data.get("url") or data.get("file")
         summary = f" {inline_text(data['summary'])}" if data.get("summary") else ""
         return image_placeholder_text(inline_text(display_image_path(source)) if source else None) + summary
+    if kind == "file" and "filename" in data:
+        return f"[file: {inline_text(data.get('filename', ''))}; saved: {inline_text(data.get('local_path') or 'unavailable')}]"
     if kind == "record":
         return "[voice]"
     # Retain other OneBot component payloads rather than replacing them with

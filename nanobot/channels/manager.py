@@ -243,6 +243,8 @@ class ChannelManager:
                 logger=logger,
             )
             kwargs["gateway"] = gateway
+        if cls.name == "qq":
+            kwargs["session_manager"] = self._session_manager
         channel = cls(section, self.bus, **kwargs)
         channel.command_predicate = self._command_predicate
         channel.tool_hint_max_length = self.config.agents.defaults.tool_hint_max_length

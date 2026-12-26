@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import mimetypes
 import os
@@ -30,10 +31,12 @@ import time
 from collections import deque
 from collections.abc import Callable, Mapping
 from contextlib import suppress
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any, BinaryIO, Literal, cast
+from typing import TYPE_CHECKING, Any, BinaryIO, Literal, cast
 from urllib.parse import unquote, urlparse
+from uuid import uuid4
 
 import aiohttp
 from loguru import logger
@@ -47,7 +50,7 @@ from nanobot.bus.outbound_events import ContextCompactionEvent
 from nanobot.bus.queue import MessageBus
 from nanobot.channels.base import BaseChannel
 from nanobot.channels.napcat.group_agent import GroupAgentConfig, GroupMessage, GroupObserver
-from nanobot.channels.qq.group import passive_group_policy
+from nanobot.channels.qq.group import QQGroupHistory, group_history_policy, passive_group_policy
 from nanobot.config_base import Base
 from nanobot.runtime_context import (
     RUNTIME_CONTEXT_INPUT_META,
@@ -56,6 +59,9 @@ from nanobot.runtime_context import (
 )
 from nanobot.security.network import validate_url_target
 from nanobot.utils.logging_bridge import redirect_lib_logging
+
+if TYPE_CHECKING:
+    from nanobot.session.manager import SessionManager
 
 try:
     from nanobot.config.paths import get_media_dir
@@ -78,6 +84,8 @@ except ImportError:  # pragma: no cover
 # (2=voice, 3=video are restricted; we only use image vs file)
 QQ_FILE_TYPE_IMAGE = 1
 QQ_FILE_TYPE_FILE = 4
+_QQ_DIRECT_UPLOAD_BYTES = 3_750_000  # base64 fits the 5 MB request limit
+_QQ_MAX_UPLOAD_BYTES = 200_000_000
 
 _IMAGE_EXTS = {
     ".png",
@@ -228,6 +236,52 @@ def _flatten_scene_ext(scene: Any) -> dict[str, str]:
     return flattened
 
 
+def _quoted_element(raw: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
+    if not isinstance(raw, Mapping):
+        return None
+    ref_idx = _flatten_scene_ext(raw.get("message_scene")).get("ref_msg_idx")
+    if not ref_idx:
+        return None
+    elements = raw.get("msg_elements")
+    if not isinstance(elements, list):
+        return None
+    for element in cast("list[Any]", elements):
+        if isinstance(element, Mapping):
+            entry = cast("Mapping[str, Any]", element)
+            if entry.get("msg_idx") == ref_idx:
+                return entry
+    return None
+
+
+def _attachment_segments(raw: Mapping[str, Any]) -> list[dict[str, Any]]:
+    result: list[dict[str, Any]] = []
+    attachments = raw.get("attachments")
+    if not isinstance(attachments, list):
+        return result
+    for attachment in cast(list[object], attachments):
+        if not isinstance(attachment, Mapping):
+            continue
+        item = cast(Mapping[str, Any], attachment)
+        url = item.get("url")
+        if not isinstance(url, str) or not url:
+            continue
+        filename = str(item.get("filename") or "")
+        content_type = str(item.get("content_type") or "")
+        kind = "image" if content_type.startswith("image/") or _is_image_name(filename) else "file"
+        result.append({"type": kind, "data": {"url": url, "filename": filename, "content_type": content_type}})
+    return result
+
+
+def _group_segments(content: str, raw: Mapping[str, Any]) -> list[dict[str, Any]]:
+    segments = [{"type": "text", "data": {"text": content}}] if content else []
+    segments.extend(_attachment_segments(raw))
+    quote = _quoted_element(raw)
+    if quote is not None and (attachments := _attachment_segments(quote)):
+        segments.append({"type": "text", "data": {"text": "[Quoted attachments] "}})
+        segments.extend(attachments)
+    return segments
+
+
 def extract_quoted_content(raw: Mapping[str, Any] | None) -> str | None:
     """Return the text of the message the sender quoted, if any.
 
@@ -236,31 +290,14 @@ def extract_quoted_content(raw: Mapping[str, Any] | None) -> str | None:
     entry's ``content`` is the original text.  Matching on the index instead of
     taking the first element keeps this correct if QQ ever sends more than one.
     """
-    if not isinstance(raw, Mapping):
+    entry = _quoted_element(raw)
+    text = entry.get("content") if entry is not None else None
+    if not isinstance(text, str) or not text.strip():
         return None
-
-    ref_idx = _flatten_scene_ext(raw.get("message_scene")).get("ref_msg_idx")
-    if not ref_idx:
-        return None
-
-    elements = raw.get("msg_elements")
-    if not isinstance(elements, list):
-        return None
-
-    for element in cast("list[Any]", elements):
-        if not isinstance(element, Mapping):
-            continue
-        entry = cast("Mapping[str, Any]", element)
-        if entry.get("msg_idx") != ref_idx:
-            continue
-        text = entry.get("content")
-        if not isinstance(text, str) or not text.strip():
-            return None
-        text = text.strip()
-        if len(text) > QQ_QUOTED_CONTEXT_MAX_CHARS:
-            text = text[:QQ_QUOTED_CONTEXT_MAX_CHARS] + "..."
-        return text
-    return None
+    text = text.strip()
+    if len(text) > QQ_QUOTED_CONTEXT_MAX_CHARS:
+        text = text[:QQ_QUOTED_CONTEXT_MAX_CHARS] + "..."
+    return text
 
 
 def _install_qq_payload_capture() -> None:
@@ -383,7 +420,7 @@ class QQChannel(BaseChannel):
     def default_config(cls) -> dict[str, Any]:
         return QQConfig().model_dump(by_alias=True, exclude_none=True)
 
-    def __init__(self, config: Any, bus: MessageBus):
+    def __init__(self, config: Any, bus: MessageBus, *, session_manager: SessionManager | None = None):
         if isinstance(config, dict):
             config = QQConfig.model_validate(config)
         super().__init__(config, bus)
@@ -392,8 +429,10 @@ class QQChannel(BaseChannel):
         # ChannelManager resolves global inheritance from the original section.
         self.show_compaction_notices = bool(config.show_compaction_notices)
 
+        self._session_manager = session_manager
         self._client: Any | None = None
         self._http: aiohttp.ClientSession | None = None
+        self._media_save_lock = asyncio.Lock()
 
         self._processed_ids: deque[str] = deque(maxlen=1000)
         self._msg_seq: int = 1  # used to avoid QQ API dedup
@@ -401,6 +440,7 @@ class QQChannel(BaseChannel):
         # The onboarding flow constructs a channel before a bus exists.
         self.group_observer = QQGroupObserver(
             config.group_agent, self.name, lambda batch: self.bus.publish_inbound(batch),
+            self._prepare_group_message,
         )
 
         _install_qq_payload_capture()
@@ -576,6 +616,8 @@ class QQChannel(BaseChannel):
         media_ref: str,
         msg_id: str | None,
         is_group: bool,
+        *,
+        file_type: int | None = None,
     ) -> bool:
         if not self._client:
             return False
@@ -585,16 +627,19 @@ class QQChannel(BaseChannel):
             return False
 
         try:
-            file_type = _guess_send_file_type(filename)
-            file_data_b64 = base64.b64encode(data).decode()
-
-            media_obj = await self._post_base64file(
-                chat_id=chat_id,
-                is_group=is_group,
-                file_type=file_type,
-                file_data=file_data_b64,
-                file_name=filename,
-            )
+            file_type = file_type or _guess_send_file_type(filename)
+            if len(data) > _QQ_MAX_UPLOAD_BYTES:
+                return False
+            if len(data) > _QQ_DIRECT_UPLOAD_BYTES:
+                media_obj = await self._post_multipartfile(chat_id, is_group, file_type, data, filename)
+            else:
+                media_obj = await self._post_base64file(
+                    chat_id=chat_id,
+                    is_group=is_group,
+                    file_type=file_type,
+                    file_data=base64.b64encode(data).decode(),
+                    file_name=filename,
+                )
             if not media_obj:
                 self.logger.error("media upload failed: empty response")
                 return False
@@ -647,13 +692,15 @@ class QQChannel(BaseChannel):
                     self.logger.warning("outbound media file not found: {}", str(local_path))
                     return None, None
 
+                if local_path.stat().st_size > _QQ_MAX_UPLOAD_BYTES:
+                    return None, None
                 data = await asyncio.to_thread(local_path.read_bytes)
-                return data, local_path.name
+                return (data, local_path.name) if len(data) <= _QQ_MAX_UPLOAD_BYTES else (None, None)
             except Exception as e:
                 self.logger.warning("outbound media read error ref={} err={}", media_ref, e)
                 return None, None
 
-        ok, err = validate_url_target(media_ref)
+        ok, err = await asyncio.to_thread(validate_url_target, media_ref)
         if not ok:
             self.logger.warning("outbound media URL validation failed url={} err={}", media_ref, err)
             return None, None
@@ -661,17 +708,24 @@ class QQChannel(BaseChannel):
         if not self._http:
             self._http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120))
         try:
-            async with self._http.get(media_ref, allow_redirects=True) as resp:
-                if resp.status >= 400:
+            async with self._http.get(media_ref, allow_redirects=False) as resp:
+                if resp.status != 200:
                     self.logger.warning(
                         "outbound media download failed status={} url={}",
                         resp.status,
                         media_ref,
                     )
                     return None, None
-                data = await resp.read()
-                if not data:
+                if resp.content_length and resp.content_length > _QQ_MAX_UPLOAD_BYTES:
                     return None, None
+                buf = bytearray()
+                async for chunk in resp.content.iter_chunked(256 * 1024):
+                    buf.extend(chunk)
+                    if len(buf) > _QQ_MAX_UPLOAD_BYTES:
+                        return None, None
+                if not buf:
+                    return None, None
+                data = bytes(buf)
                 filename = os.path.basename(urlparse(media_ref).path) or "file.bin"
                 return data, filename
         except Exception as e:
@@ -723,6 +777,53 @@ class QQChannel(BaseChannel):
         return cast(dict[str, Any], result)
 
 
+    async def _post_multipartfile(
+        self, chat_id: str, is_group: bool, file_type: int, data: bytes, filename: str,
+    ) -> dict[str, Any]:
+        """Upload a local large attachment via QQ's documented multipart API."""
+        client = self._client
+        if not client:
+            raise ChannelNotReadyError("QQ client not initialized")
+        route_class = cast(Any, Route)
+        scope = "groups" if is_group else "users"
+        path_id = "group_id" if is_group else "user_id"
+
+        async def request(action: str, payload: dict[str, Any]) -> Any:
+            route = route_class("POST", f"/v2/{scope}/{{{path_id}}}/{action}", **{path_id: chat_id})
+            return await client.api._http.request(route, json=payload)
+
+        upload = await request("upload_prepare", {
+            "file_type": file_type, "file_size": str(len(data)), "file_name": filename,
+            "md5": hashlib.md5(data).hexdigest(), "sha1": hashlib.sha1(data).hexdigest(),
+            "md5_10m": hashlib.md5(data[:10_002_432]).hexdigest(),
+        })
+        upload_id = upload["upload_id"]
+        block_size = int(upload["block_size"])
+        parts = sorted(cast(list[dict[str, Any]], upload["parts"]), key=lambda part: int(part["index"]))
+        if block_size <= 0 or len(parts) != (len(data) + block_size - 1) // block_size:
+            raise ValueError("Invalid QQ upload part plan")
+        if not self._http:
+            self._http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120))
+        for offset, part in enumerate(parts):
+            url = str(part["presigned_url"])
+            if not url.startswith("https://"):
+                raise ValueError("Invalid QQ upload URL")
+            ok, _ = await asyncio.to_thread(validate_url_target, url)
+            if not ok:
+                raise ValueError("Invalid QQ upload URL")
+            block = data[offset * block_size:(offset + 1) * block_size]
+            async with self._http.put(url, data=block, allow_redirects=False) as resp:
+                if not 200 <= resp.status < 300:
+                    raise ValueError(f"QQ upload part failed: {resp.status}")
+            await request("upload_part_finish", {
+                "upload_id": upload_id, "part_index": int(part["index"]),
+                "block_size": str(len(block)), "md5": hashlib.md5(block).hexdigest(),
+            })
+        result = await request("files", {
+            "file_type": file_type, "file_name": filename, "upload_id": upload_id, "srv_send_msg": False,
+        })
+        return {"file_info": result["file_info"]} if result.get("file_info") else {}
+
     def _observe_group(self, data: dict[str, Any]) -> None:
         group_id = data["group_openid"]
         author = data["author"]
@@ -731,34 +832,63 @@ class QQChannel(BaseChannel):
         if message_id in self._processed_ids or author.get("bot") or not self.is_allowed(sender):
             return
         content = (data.get("content") or "").strip()
-        if not content:
-            return
         if quoted := extract_quoted_content(data):
             content = f"[Reply to: {quoted}]\n{content}"
+        segments = _group_segments(content, data)
+        if not segments:
+            return
         message = GroupMessage(
             message_id=message_id, group_id=group_id, sender_id=sender,
             timestamp=int(datetime.fromisoformat(data["timestamp"]).timestamp()),
             name=_group_display_name(author) or sender,
-            segments=[{"type": "text", "data": {"text": content}}],
+            segments=segments,
         )
         self._processed_ids.append(message_id)
         self.group_observer.channel = self.name
         self.group_observer.observe(message, own=False)
 
+    async def _prepare_group_message(self, message: GroupMessage) -> GroupMessage:
+        segments: list[dict[str, Any]] = []
+        media: list[str] = []
+        for segment in message.segments:
+            kind = segment["type"]
+            if kind not in {"image", "file"}:
+                segments.append(segment)
+                continue
+            data = dict(segment["data"])
+            url = data.pop("url", "")
+            path = await self._download_to_media_dir_chunked(url, filename_hint=data.get("filename", ""))
+            if path:
+                data["local_path"] = path
+                if kind == "image":
+                    media.append(path)
+            segments.append({"type": kind, "data": data})
+        return replace(message, segments=segments, media=tuple(media))
+
     def turn_policy(self, message: InboundMessage, session_key: str, tools: ToolRegistry) -> TurnPolicy | None:
         prefix = f"{self.name}:group:"
-        if not message.chat_id.startswith("group:") or not session_key.startswith(prefix):
+        if not session_key.startswith(prefix):
             return None
         group_id = session_key[len(prefix):]
         if not self.group_observer.enabled(group_id):
             raise PermissionError("QQ group observation is disabled for this group")
+        history = QQGroupHistory(group_id, session_key, self._session_manager)
+        if not message.chat_id.startswith("group:"):
+            return group_history_policy(message, tools, history) if self._session_manager else None
 
-        async def reply(message_id: str, content: str) -> None:
+        async def reply(message_id: str, content: str, media: list[str], files: list[str]) -> None:
             if not self._client:
                 raise ChannelNotReadyError("QQ client not initialized")
-            await self._send_text_only(group_id, True, message_id, content)
+            for ref in media:
+                if not await self._send_media(group_id, ref, message_id, True, file_type=QQ_FILE_TYPE_IMAGE):
+                    raise ValueError("QQ image send failed")
+            for ref in files:
+                if not await self._send_media(group_id, ref, message_id, True, file_type=QQ_FILE_TYPE_FILE):
+                    raise ValueError("QQ file send failed")
+            if content:
+                await self._send_text_only(group_id, True, message_id, content)
 
-        return passive_group_policy(message, group_id, tools, reply)
+        return passive_group_policy(message, group_id, tools, reply, history)
 
     async def _on_message(self, data: object, is_group: bool = False) -> None:
         try:
@@ -798,7 +928,9 @@ class QQChannel(BaseChannel):
 
             # Resolve the quote before attachment downloads let newer messages
             # evict this message's captured payload.
+            raw = _qq_raw_payloads.get(message_id, {})
             quoted = _quoted_content_for(message)
+            quote = _quoted_element(raw)
             sender_context = _group_sender_context(message_id, user_id) if is_group else None
             if quoted:
                 quote_tag = f"[Reply to: {quoted}]"
@@ -817,6 +949,15 @@ class QQChannel(BaseChannel):
             ):
                 content = "/model"
             media_paths, recv_lines, att_meta = await self._handle_attachments(attachments)
+            if quote is not None:
+                quoted_attachments = _attachment_segments(quote)
+                for segment in quoted_attachments:
+                    info = segment["data"]
+                    path = await self._download_to_media_dir_chunked(info["url"], filename_hint=info["filename"])
+                    if path:
+                        media_paths.append(path)
+                    att_meta.append({**info, "saved_path": path})
+                    recv_lines.append(f"- Quoted attachment {info['filename']}\n  saved: {path or '[download failed]'}")
 
             if recv_lines:
                 tag = (
@@ -843,6 +984,21 @@ class QQChannel(BaseChannel):
                 except Exception:
                     self.logger.debug("ack message failed for chat_id={}", chat_id)
 
+            group_metadata: dict[str, Any] = {}
+            if is_group:
+                timestamp = raw.get("timestamp")
+                observed_at = int(datetime.fromisoformat(timestamp).timestamp()) if isinstance(timestamp, str) else int(time.time())
+                segments: list[dict[str, Any]] = [{"type": "text", "data": {"text": content}}]
+                for info in att_meta:
+                    path = info.get("saved_path")
+                    filename = str(info.get("filename") or "")
+                    kind = "image" if str(info.get("content_type", "")).startswith("image/") or _is_image_name(filename) else "file"
+                    segments.append({"type": kind, "data": {"filename": filename, "local_path": path}})
+                record = GroupMessage(
+                    message_id, chat_id, user_id, observed_at,
+                    _group_display_name(raw.get("author")) or user_id, segments,
+                )
+                group_metadata = {"context_metadata": {"qq_message": [record.wire()]}}
             await self._handle_message(
                 sender_id=user_id,
                 chat_id=chat_id,
@@ -851,6 +1007,7 @@ class QQChannel(BaseChannel):
                 metadata={
                     "message_id": message_id,
                     "attachments": att_meta,
+                    **group_metadata,
                     **({RUNTIME_CONTEXT_INPUT_META: [sender_context]} if sender_context else {}),
                 },
                 # Share the receive-all session while keeping the actual QQ reply address.
@@ -962,10 +1119,7 @@ class QQChannel(BaseChannel):
                     filename = f"qq_file_{ts}{ext}"
 
                 target = self._media_root / filename
-                if target.exists():
-                    target = self._media_root / f"{target.stem}_{ts}{target.suffix}"
-
-                tmp_path = target.with_suffix(target.suffix + ".part")
+                tmp_path = target.with_name(f".{target.name}.{uuid4().hex}.part")
 
                 downloaded = 0
                 chunk_size = max(1024, int(self.config.download_chunk_size or 262144))
@@ -996,8 +1150,11 @@ class QQChannel(BaseChannel):
                 finally:
                     await asyncio.to_thread(f.close)
 
-                await asyncio.to_thread(os.replace, active_tmp_path, target)
-                tmp_path = None
+                async with self._media_save_lock:
+                    if target.exists():
+                        target = target.with_name(f"{target.stem}_{uuid4().hex[:12]}{target.suffix}")
+                    await asyncio.to_thread(os.replace, active_tmp_path, target)
+                    tmp_path = None
                 self.logger.info("file saved: {}", str(target))
                 return str(target)
 

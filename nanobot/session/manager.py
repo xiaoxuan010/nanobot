@@ -655,6 +655,10 @@ class SessionManager:
         """Read the metadata and generation needed by persisted history tools."""
         return self._store.read_history_header(key)
 
+    def project_user_contexts(self, key: str, project: Callable[[Iterator[dict[str, Any]]], _T]) -> _T:
+        """Project user context metadata from one committed session snapshot."""
+        return self._store.project_user_contexts(key, project)
+
     def project_session_messages(
         self,
         key: str,

@@ -348,3 +348,39 @@ async def test_post_base64file_filters_response_to_file_info() -> None:
     assert result == {"file_info": "fi_123"}
     assert "file_uuid" not in result
     assert "ttl" not in result
+
+
+@pytest.mark.asyncio
+async def test_large_file_uses_multipart_upload_then_media_message(tmp_path, monkeypatch):
+    from hashlib import md5
+    from unittest.mock import MagicMock
+
+    data = b"abcdef"
+    path = tmp_path / "report.zip"
+    path.write_bytes(data)
+    monkeypatch.setattr(qq, "_QQ_DIRECT_UPLOAD_BYTES", 3)
+    monkeypatch.setattr(qq, "validate_url_target", lambda url: (True, ""))
+    channel = QQChannel(QQConfig(app_id="app", secret="secret"), MessageBus())
+    client = _FakeClient()
+    channel._client = client
+    client.api._http.request = AsyncMock(side_effect=[
+        {"upload_id": "upload", "block_size": "4", "parts": [
+            {"index": 1, "presigned_url": "https://example.com/part1"},
+            {"index": 0, "presigned_url": "https://example.com/part0"},
+        ]},
+        {}, {}, {"file_info": "file_info"},
+    ])
+    channel._http = MagicMock()
+    response = MagicMock()
+    response.__aenter__ = AsyncMock(return_value=SimpleNamespace(status=200))
+    response.__aexit__ = AsyncMock(return_value=False)
+    channel._http.put.return_value = response
+    assert await channel._send_media("room", str(path), "anchor", True)
+    put_calls = channel._http.put.call_args_list
+    assert [call.kwargs["data"] for call in put_calls] == [b"abcd", b"ef"]
+    assert all(call.kwargs["allow_redirects"] is False for call in put_calls)
+    calls = [call.kwargs["json"] for call in client.api._http.request.await_args_list]
+    assert calls[0]["md5"] == md5(data).hexdigest()
+    assert [call["block_size"] for call in calls[1:3]] == ["4", "2"]
+    assert calls[-1]["upload_id"] == "upload"
+    assert client.api.group_calls[0]["media"] == {"file_info": "file_info"}
