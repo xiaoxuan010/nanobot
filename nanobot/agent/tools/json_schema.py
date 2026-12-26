@@ -21,9 +21,13 @@ from referencing import Registry
 from referencing.exceptions import Unresolvable
 
 
+class _TypePredicate(Protocol):
+    def is_type(self, instance: object, type_name: str, /) -> bool: ...
+
+
 def _finite_number(_checker: TypeChecker, value: Any) -> bool:
     # Python's JSON decoder accepts NaN/Infinity, but JSON numbers must be finite.
-    return Draft202012Validator.TYPE_CHECKER.is_type(value, "number") and (
+    return cast(_TypePredicate, Draft202012Validator.TYPE_CHECKER).is_type(value, "number") and (
         not isinstance(value, float) or math.isfinite(value)
     )
 

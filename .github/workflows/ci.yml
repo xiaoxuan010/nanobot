@@ -350,7 +350,8 @@ jobs:
   webui_build:
     name: WebUI production build
     needs: changes
-    if: needs.changes.outputs.webui_required == 'true'
+    # Main-branch backend changes also need the bundled WebUI for Paimon releases.
+    if: needs.changes.outputs.webui_required == 'true' || (github.repository == 'xiaoxuan010/nanobot' && github.ref == 'refs/heads/main' && needs.changes.outputs.python_required == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
