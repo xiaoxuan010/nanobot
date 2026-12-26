@@ -747,7 +747,7 @@ class QQChannel(BaseChannel):
 
     def turn_policy(self, message: InboundMessage, session_key: str, tools: ToolRegistry) -> TurnPolicy | None:
         prefix = f"{self.name}:group:"
-        if not session_key.startswith(prefix):
+        if not message.chat_id.startswith("group:") or not session_key.startswith(prefix):
             return None
         group_id = session_key[len(prefix):]
         if not self.group_observer.enabled(group_id):
@@ -853,6 +853,8 @@ class QQChannel(BaseChannel):
                     "attachments": att_meta,
                     **({RUNTIME_CONTEXT_INPUT_META: [sender_context]} if sender_context else {}),
                 },
+                # Share the receive-all session while keeping the actual QQ reply address.
+                session_key=f"{self.name}:group:{chat_id}" if is_group and self.group_observer.enabled(chat_id) else None,
                 is_dm=not is_group,
             )
         except Exception:

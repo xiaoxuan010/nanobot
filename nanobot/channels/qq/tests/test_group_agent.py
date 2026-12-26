@@ -12,7 +12,9 @@ from nanobot.agent.tools.registry import ToolRegistry
 from nanobot.bus.events import InboundMessage, OutboundMessage
 from nanobot.bus.queue import MessageBus
 from nanobot.channels.qq.runtime import QQChannel, _make_bot_class
+from nanobot.config.schema import ModelPresetConfig
 from nanobot.providers.base import GenerationSettings, LLMResponse, ToolCallRequest
+from nanobot.providers.factory import ProviderSnapshot
 
 pytest.importorskip("botpy")
 from botpy.connection import ConnectionSession
@@ -73,13 +75,15 @@ async def test_group_scope_and_legacy_dispatch(gateway):
     assert (mention.chat_id, mention.content) == ("room", "text mention")
     assert (direct.chat_id, direct.content) == ("friend", "text direct")
     assert channel.turn_policy(direct, direct.session_key, ToolRegistry()) is None
+    assert channel.turn_policy(mention, mention.session_key, ToolRegistry()) is None
     await channel.send(OutboundMessage("qq", direct.chat_id, "answer", metadata=direct.metadata))
     assert api.post_c2c_message.call_args.kwargs["msg_id"] == "direct"
     assert api.post_group_message.call_args.kwargs["msg_id"] == "mention"
     api.post_group_message.assert_awaited_once()
     await emit("allowed")
     observed = await batch(channel)
-    assert observed.session_key == "qq:group:room"
+    assert observed.session_key == mention.session_key == "qq:group:room"
+    assert direct.session_key == "qq:friend"
     assert "text allowed" in observed.content
     assert "text disabled" not in observed.content and "text bot" not in observed.content
     assert "text missing" not in observed.content
@@ -169,6 +173,70 @@ async def test_group_model_status_dispatches_without_inference(gateway, tmp_path
         provider.chat_stream_with_retry.assert_not_awaited()
         await channel.send(reply)
         assert api.post_group_message.call_args.kwargs["msg_id"] == "query"
+    finally:
+        await loop.aclose()
+        await loop.sessions.state.aclose()
+
+
+@pytest.mark.asyncio
+async def test_model_switch_applies_to_mentions_and_observed_group_messages(gateway, tmp_path):
+    channel, emit, api = gateway
+    provider = MagicMock()
+    provider.generation = GenerationSettings()
+    provider.aclose = AsyncMock()
+    provider.can_resume_conversation_state.return_value = False
+    provider.estimate_prompt_tokens.return_value = (1000, "test")
+    provider.chat_stream_with_retry = AsyncMock(side_effect=[
+        LLMResponse(content="answer"),
+        LLMResponse(content="", tool_calls=[ToolCallRequest(
+            id="decision", name="stay_silent", arguments={},
+        )]),
+    ])
+    presets = {"quality": ModelPresetConfig(model="quality-model", context_window_tokens=32_000)}
+
+    def load_preset(name):
+        return ProviderSnapshot(
+            provider=provider, model=presets[name].model,
+            context_window_tokens=presets[name].context_window_tokens,
+            signature=(name, presets[name].model),
+        )
+
+    loop = AgentLoop(
+        bus=channel.bus, provider=provider, workspace=tmp_path, model="default-model",
+        model_presets=presets, preset_snapshot_loader=load_preset,
+    )
+    loop.turn_policy_provider = channel.turn_policy
+    try:
+        await emit("switch", "GROUP_AT_MESSAGE_CREATE", content="/model quality")
+        switch = await loop._process_message(await batch(channel))
+        assert switch is not None and "Switched model preset to `quality`" in switch.content
+        await channel.send(switch)
+        assert api.post_group_message.call_args.kwargs["msg_id"] == "switch"
+
+        await emit("mention", "GROUP_AT_MESSAGE_CREATE")
+        mention = await batch(channel)
+        answer = await loop._process_message(mention)
+        assert answer is not None and answer.content == "answer"
+        await channel.send(answer)
+        assert api.post_group_message.call_args.kwargs["msg_id"] == "mention"
+
+        await emit("ordinary")
+        observed = await batch(channel)
+        before = api.post_group_message.await_count
+        assert observed.session_key == mention.session_key
+        assert await loop._process_message(observed) is None
+        assert api.post_group_message.await_count == before
+        assert [call.kwargs["model"] for call in provider.chat_stream_with_retry.await_args_list] == [
+            "quality-model", "quality-model",
+        ]
+
+        await emit("status", "GROUP_AT_MESSAGE_CREATE", content="/model")
+        status = await loop._process_message(await batch(channel))
+        assert status is not None and "Current model: `quality-model`" in status.content
+
+        await emit("other", "GROUP_AT_MESSAGE_CREATE", group_openid="another", content="/model")
+        other = await loop._process_message(await batch(channel))
+        assert other is not None and "Current model: `default-model`" in other.content
     finally:
         await loop.aclose()
         await loop.sessions.state.aclose()
