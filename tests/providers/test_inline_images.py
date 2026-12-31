@@ -173,7 +173,9 @@ def _received_images(body):
 
 def _assert_prepared(images, blocks):
     assert len(images) == 5
-    assert sum(4 * ((len(raw) + 2) // 3) + len("data:image/jpeg;base64,") for raw in images) <= 1_000_000
+    assert all(4 * ((len(raw) + 2) // 3) + len("data:image/jpeg;base64,") <= 1_000_000 for raw in images)
+    # Stable cache prefixes: an already-small image retains identical bytes regardless of its neighbors.
+    assert images[:3] == [base64.b64decode(block["image_url"]["url"].split(",", 1)[1]) for block in blocks[:3]]
     for raw in images[:3]:
         with Image.open(io.BytesIO(raw)) as image:
             assert image.size == (700, 1100)
@@ -308,8 +310,15 @@ async def test_tool_followup_reuses_encodes_and_new_image_rechecks_budget(image_
     tool = {"role": "tool", "tool_call_id": "1", "content": "done"}
     followup = await images.prepare_message_images([*original, tool])
     assert followup == [*first, tool] and not saves
-    expanded = [*original, tool, *_messages(image_blocks[:3])]
+    noisy = io.BytesIO()
+    Image.frombytes("RGB", (1600, 1600), random.Random(234).randbytes(1600 * 1600 * 3)).save(noisy, "JPEG", quality=98)
+    noisy_url = "data:image/jpeg;base64," + base64.b64encode(noisy.getvalue()).decode()
+    assert len(noisy_url) > 1_000_000
+    saves.clear()
+    added = {"type": "image_url", "image_url": {"url": noisy_url}}
+    expanded = [*original, tool, *_messages([*image_blocks[:3], added])]
     hot = await images.prepare_message_images(expanded)
+    assert hot[:len(followup)] == followup
     assert ("JPEG", True) in saves
     monkeypatch.setattr(images, "_encode_cache", images._EncodeCache())
     assert await images.prepare_message_images(expanded) == hot

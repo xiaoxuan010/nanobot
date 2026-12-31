@@ -1205,6 +1205,7 @@ def test_provider_settings_custom_advanced_and_secret_redaction(
                 "extraBody": [json.dumps({"service_tier": "priority"})],
                 "extraQuery": [json.dumps({"api-version": "2026-01-01"})],
                 "thinkingStyle": ["enable_thinking"],
+                "sendHistoryReasoning": ["false"],
             }
         )
         provider_name = payload["created_provider"]
@@ -1217,7 +1218,9 @@ def test_provider_settings_custom_advanced_and_secret_redaction(
             "extra_query",
             "use_proxy",
             "thinking_style",
+            "send_history_reasoning",
         ]
+        assert row["send_history_reasoning"] is False
         assert row["extra_headers"] == {"X-Tenant": "engineering"}
         assert row["extra_body"] == {"service_tier": "priority"}
         assert row["extra_query"] == {"api-version": "2026-01-01"}

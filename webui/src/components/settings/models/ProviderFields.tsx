@@ -248,7 +248,7 @@ export function ProviderAdvancedOptions({ provider, form, onChange, onConfigureP
                 <div className="text-[13px] font-medium text-foreground">{t("settings.providers.sendHistoryReasoning")}</div>
                 <p className="mt-1 text-[12px] leading-5 text-muted-foreground">{t("settings.providers.sendHistoryReasoningHelp")}</p>
               </div>
-              <ToggleButton checked={form.sendHistoryReasoning} ariaLabel={t("settings.providers.sendHistoryReasoning")}
+              <ToggleButton checked={form.sendHistoryReasoning} label={t("settings.providers.sendHistoryReasoning")} ariaLabel={t("settings.providers.sendHistoryReasoning")}
                 onChange={sendHistoryReasoning => onChange({ sendHistoryReasoning })} />
             </div>
           )}

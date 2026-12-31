@@ -314,7 +314,8 @@ async def test_gateway_image_and_pdf_attachments_and_batch_budget(monkeypatch, t
                 if block["type"] == "input_image"
             ]
             assert len(urls) == 4
-            assert sum(map(len, urls)) <= 1_000_000
+            assert all(len(url) <= 1_000_000 for url in urls)
+            assert [base64.b64decode(url.split(",", 1)[1]) for url in urls[:3]] == originals
             for url in urls[:3]:
                 with Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))) as sent:
                     assert sent.size == (700, 1100)
@@ -357,8 +358,9 @@ async def test_codex_image_preparation_and_downscaling_budget(monkeypatch):
         )
         assert result.content == "answer"
         output = server.requests[0][1]["input"][-1]["output"]
-        urls = [block["image_url"] for block in output]
-        assert sum(map(len, urls)) <= 1_000_000
+        urls = [block["image_url"] for block in output if block["type"] == "input_image"]
+        assert any("1080x2376" in block.get("text", "") and "727x1600" in block.get("text", "") for block in output)
+        assert all(len(url) <= 1_000_000 for url in urls)
         assert len(base64.b64decode(urls[0].split(",", 1)[1])) < len(image_data.getvalue())
         with Image.open(io.BytesIO(base64.b64decode(urls[1].split(",", 1)[1]))) as sent_png:
             assert sent_png.mode == "RGBA"
@@ -377,7 +379,9 @@ async def test_codex_image_preparation_and_downscaling_budget(monkeypatch):
             provider_context=_context(),
         )
         assert result.content == "answer"
-        sent_url = server.requests[0][1]["input"][0]["content"][0]["image_url"]
+        content = server.requests[0][1]["input"][0]["content"]
+        sent_url = next(block["image_url"] for block in content if block["type"] == "input_image")
+        assert any("1600x1600" in block.get("text", "") for block in content)
         assert len(sent_url) <= 1_000_000
         with Image.open(io.BytesIO(base64.b64decode(sent_url.split(",", 1)[1]))) as sent:
             assert 1200 <= sent.width < 1600

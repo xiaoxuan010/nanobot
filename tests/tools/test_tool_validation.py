@@ -451,7 +451,7 @@ def test_exec_guard_urls_dev_media_and_windows_drive(tmp_path, monkeypatch) -> N
     assert tool._guard_command(f'rm "{ws / "file.txt"}" 2>/dev/null', str(ws)) is None
     assert tool._guard_command("cat /dev/urandom | head -c 16 > random.bin", str(tmp_path)) is None
     dev_err = tool._guard_command("cat /dev/sda", str(tmp_path))
-    assert dev_err is not None and "path outside working dir" in dev_err
+    assert dev_err is not None and "outside the allowed roots for exec" in dev_err
 
     import nanobot.agent.tools.shell as shell_mod
 
@@ -488,8 +488,8 @@ def test_exec_guard_urls_dev_media_and_windows_drive(tmp_path, monkeypatch) -> N
         mp.setattr(shell_mod, "Path", FakeWindowsPath)
         win_err = tool._guard_command("dir E:\\", "E:\\workspace")
         assert win_err is not None
-        assert win_err.startswith("Error: Command blocked by safety guard (path outside working dir)")
-        assert "hard policy boundary" in win_err
+        assert win_err.startswith("Command blocked.")
+        assert "outside the allowed roots for exec" in win_err
 
 
 def test_exec_guard_home_paths_blocking_and_allowing(tmp_path, monkeypatch) -> None:
