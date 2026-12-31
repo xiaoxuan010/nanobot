@@ -242,9 +242,16 @@ export function ProviderAdvancedOptions({ provider, form, onChange, onConfigureP
             description={t("settings.providers.openaiDefaultAPIDescription")} value={form.api} onChange={changeAPI} />
         ) : <ProviderAPIControl value={form.api} onChange={changeAPI} />)}
         <div className="grid gap-3 md:grid-cols-2">
-          {fields.includes("send_history_reasoning") && <FieldLabel title={t("settings.providers.sendHistoryReasoning")}>
-            <label className="flex items-center gap-2"><input type="checkbox" checked={form.sendHistoryReasoning} onChange={event => onChange({sendHistoryReasoning: event.target.checked})} />{t("settings.providers.sendHistoryReasoningHelp")}</label>
-          </FieldLabel>}
+          {fields.includes("send_history_reasoning") && (
+            <div className="flex items-center justify-between gap-4 px-3 py-2 md:col-span-2">
+              <div>
+                <div className="text-[13px] font-medium text-foreground">{t("settings.providers.sendHistoryReasoning")}</div>
+                <p className="mt-1 text-[12px] leading-5 text-muted-foreground">{t("settings.providers.sendHistoryReasoningHelp")}</p>
+              </div>
+              <ToggleButton checked={form.sendHistoryReasoning} ariaLabel={t("settings.providers.sendHistoryReasoning")}
+                onChange={sendHistoryReasoning => onChange({ sendHistoryReasoning })} />
+            </div>
+          )}
           {fields.includes("thinking_style") && <FieldLabel title={t("settings.providers.thinkingStyle", "Reasoning parameter format")}>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>

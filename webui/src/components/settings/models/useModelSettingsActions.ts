@@ -292,7 +292,7 @@ function useProviderActions(options: ModelSettingsActionsOptions, settings: Sett
       name: draft.name.trim(),
       extraBody: draft.extraBody.trim(),
       thinkingStyle: draft.thinkingStyle.trim(),
-      sendHistoryReasoning: draft.sendHistoryReasoning,
+      ...(!draft.sendHistoryReasoning ? { sendHistoryReasoning: false } : {}),
     }), "create");
   }
   async function runProviderOAuth(provider: string, action: "login" | "logout") {
