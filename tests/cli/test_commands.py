@@ -36,6 +36,7 @@ from nanobot.config.live_settings import SettingsStore
 from nanobot.config.schema import AgentDefaults, Config
 from nanobot.cron.service import CronJobSkippedError
 from nanobot.cron.types import CronJob, CronPayload, CronRunResult
+from nanobot.gateway import health as health_module
 from nanobot.providers.factory import ProviderSnapshot, make_provider, provider_signature
 from nanobot.providers.openai_codex_provider import _strip_model_prefix
 from nanobot.providers.registry import find_by_name
@@ -2948,7 +2949,9 @@ def test_gateway_health_endpoint_binds_and_serves_expected_responses(
             async def serve_forever(self) -> None:
                 raise _StopGatewayError("stop")
 
-        async def _fake_start_server(handler, bind_host: str, port: int):
+        async def _fake_start_server(handler, bind_host: str = "", port: int = 0, **_kwargs):
+            if sock := _kwargs.get("sock"):
+                bind_host, port = sock.getsockname()[:2]
             captured["handler"] = handler
             captured["host"] = bind_host
             captured["port"] = port
@@ -3042,14 +3045,14 @@ def test_gateway_health_endpoint_binds_and_serves_expected_responses(
                         async def readuntil(self, _separator: bytes) -> bytes:
                             nonlocal started
                             started += 1
-                            if started == cli_gateway_runtime._GATEWAY_HEALTH_MAX_CONNECTIONS:
+                            if started == health_module._MAX_CONNECTIONS:
                                 all_started.set()
                             await release.wait()
                             return b"GET /health HTTP/1.1\r\n\r\n"
 
                     active_writers = [
                         _FakeWriter()
-                        for _ in range(cli_gateway_runtime._GATEWAY_HEALTH_MAX_CONNECTIONS)
+                        for _ in range(health_module._MAX_CONNECTIONS)
                     ]
                     active_tasks = [
                         asyncio.create_task(health_handler(_BlockingReader(), writer))
@@ -3071,7 +3074,7 @@ def test_gateway_health_endpoint_binds_and_serves_expected_responses(
                     async def readuntil(self, _separator: bytes) -> bytes:
                         await asyncio.Event().wait()
 
-                mp.setattr(cli_gateway_runtime, "_GATEWAY_HEALTH_READ_TIMEOUT_SECONDS", 0.01)
+                mp.setattr(health_module, "_READ_TIMEOUT_SECONDS", 0.01)
                 timed_out_writer = _FakeWriter()
                 asyncio.run(health_handler(_NeverRespondingReader(), timed_out_writer))
                 assert timed_out_writer.closed is True

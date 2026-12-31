@@ -85,7 +85,7 @@ flowchart TD
 | 原始群历史查询与分页筛选 | NapCat 查询服务和群查询工具 | 按需访问；筛选结果不构成长期开启的本地聊天库。 |
 | 模式启用、时间参数和状态展示 | 渠道配置及管理界面 | 使用现有配置加载与渠道 manifest。 |
 
-核心通过窄类型或 Protocol 消费渠道提供的能力。工具与 Runner 不导入 NapCat 运行时实现；平台 API、QQ 标识和消息片段解析留在渠道边界。遵守仓库的 [设计约束](../../.agent/design.md) 与 import boundary 检查。
+核心通过窄类型或 Protocol 消费渠道提供的能力。工具与 Runner 不导入 NapCat 运行时实现；平台 API、QQ 标识和消息片段解析留在渠道边界。遵守仓库的 [设计约束](../../AGENTS.md) 与 import boundary 检查。
 
 ## 5. 配置形状
 

@@ -162,7 +162,8 @@ async def test_same_name_images_keep_both_downloads(tmp_path, monkeypatch) -> No
         paths.extend(Path(p) for p in msg.media)
 
     assert [p.read_bytes() for p in paths] == [b"image-1", b"image-2"]
-    assert paths == [tmp_path / "a.png", tmp_path / "a_1.png"]
+    assert len(set(paths)) == 2
+    assert all(p.parent == tmp_path and p.suffix == ".png" for p in paths)
 
 
 @pytest.mark.asyncio

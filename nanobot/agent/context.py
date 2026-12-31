@@ -335,7 +335,10 @@ class ContextBuilder:
                 continue
             b64 = base64.b64encode(raw).decode()
             if not include_references or not image_path_in_text(str(p), text):
-                media_blocks.append(image_source_block(str(p)))
+                source_block = image_source_block(str(p))
+                if include_references:
+                    source_block.pop("_meta", None)
+                media_blocks.append(source_block)
             media_blocks.append({
                 "type": "image_url",
                 "image_url": {"url": f"data:{mime};base64,{b64}"},

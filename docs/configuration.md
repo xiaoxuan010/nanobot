@@ -1683,11 +1683,11 @@ Transcription credentials are intentionally not stored in `transcription`. Put t
 
 Selecting a transcription provider does not configure credentials by itself. For example, the effective provider may default to Groq for compatibility, but transcription is only usable when `providers.groq.apiKey` or the matching environment-backed config is available. The Settings UI writes only the top-level `transcription` fields.
 
-If you are adding a new transcription provider, see [`development.md`](./development.md#adding-a-transcription-provider).
+If you are adding a new transcription provider, follow the provider and extension guidance in [AGENTS.md](../AGENTS.md).
 
 ## Speech Synthesis Settings
 
-NapCat autonomous groups can use `send_voice` to synthesize text with a configured Bailian custom voice and send one native QQ voice message. Open **Settings → Capabilities → Speech synthesis** to enable it and edit the API URL, API key, model and voice ID. Settings apply from the next group turn without restarting. Leave the API key blank to keep the existing key or environment reference; saved keys are not returned to the browser. This setting is separate from incoming audio transcription. You can also configure the top-level `speechSynthesis` section in `config.json`:
+QQ official and NapCat autonomous groups can use `send_voice` to synthesize text with a configured Bailian custom voice and send one native QQ voice message. Open **Settings → Capabilities → Speech synthesis** to enable it and edit the API URL, API key, model and voice ID. Settings apply from the next group turn without restarting. Leave the API key blank to keep the existing key or environment reference; saved keys are not returned to the browser. This setting is separate from incoming audio transcription. You can also configure the top-level `speechSynthesis` section in `config.json`:
 
 ```json
 {

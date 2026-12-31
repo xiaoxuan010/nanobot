@@ -24,6 +24,7 @@ from nanobot.channels.napcat.group_agent import (
 from nanobot.channels.napcat.group_context import prepare_group_context
 from nanobot.channels.napcat.group_rendering import render_group_messages
 from nanobot.channels.napcat.runtime import NapcatChannel, NapcatConfig
+from nanobot.command.results import message_text
 from nanobot.providers.base import GenerationSettings, LLMResponse, ToolCallRequest
 from nanobot.security.workspace_access import (
     bind_workspace_scope,
@@ -434,10 +435,10 @@ async def test_registered_commands_bypass_window_but_other_slash_messages_are_ob
         await ch._on_message(message(user=8, text="/help"))
         command = await asyncio.wait_for(ch.bus.consume_inbound(), 1)
         response = await loop._process_message(command)
-        assert response is not None and response.tool_action and response.content
+        assert response is not None and response.tool_action and message_text(response)
         ch._call_action = AsyncMock(return_value={"data": {"message_id": 88}})
         ch._ws = MagicMock()
-        await ch.send(response)
+        await ch.send_command_result(response)
         ch._call_action.assert_awaited_once()
         await ch._on_message(message(2, user=8, text="/ordinary-group-text"))
         assert ch.bus.inbound_size == 0
