@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any
 
-from nanobot.agent.subagent import SubagentControlError
+from nanobot.agent.subagent import SubagentControlError, SubagentService
 from nanobot.agent.tools.base import Tool, ToolResult
 from nanobot.agent.tools.context import current_request_context, current_request_session_key
 from nanobot.agent.tools.schema import (
@@ -20,7 +20,6 @@ from nanobot.session.manager import SessionPolicy
 
 if TYPE_CHECKING:
     from nanobot.agent.model_runtime import ModelRuntimeResolver
-    from nanobot.agent.subagent import SubagentManager
     from nanobot.agent.tools.context import ToolContext
 
 
@@ -78,19 +77,23 @@ class SubagentTool(Tool):
         return SubagentToolConfig
 
     def __init__(
-        self, manager: SubagentManager, model_runtime_resolver: ModelRuntimeResolver | None = None,
+        self, service: SubagentService, model_runtime_resolver: ModelRuntimeResolver | None = None,
         *, allow_sync: bool = True,
     ):
-        self._manager = manager
+        self._service = service
         self._model_runtime_resolver = model_runtime_resolver
         self._allow_sync = allow_sync
 
     @classmethod
+    def enabled(cls, ctx: ToolContext) -> bool:
+        return ctx.subagent_service is not None
+
+    @classmethod
     def create(cls, ctx: ToolContext) -> Tool:
-        if ctx.subagent_manager is None:
-            raise RuntimeError("SubagentTool requires an initialized subagent manager")
+        if ctx.subagent_service is None:
+            raise RuntimeError("SubagentTool requires a subagent service")
         return cls(
-            ctx.subagent_manager, ctx.model_runtime_resolver, allow_sync=ctx.config.subagent.allow_sync,
+            ctx.subagent_service, ctx.model_runtime_resolver, allow_sync=ctx.config.subagent.allow_sync,
         )
 
     @property
@@ -148,6 +151,8 @@ class SubagentTool(Tool):
         model_preset: str | None = None, **kwargs: Any,
     ) -> str:
         if action == "create":
+            if wait and not self._allow_sync:
+                return ToolResult.error("Error: synchronous execution is disabled.")
             if not task or not task.strip():
                 return ToolResult.error("Error: create requires a non-empty task")
             return await self._create_task(task, label, temperature, wait, model_preset)
@@ -156,20 +161,25 @@ class SubagentTool(Tool):
             if action == "check":
                 if not owner:
                     raise SubagentControlError("task unavailable")
+                records = await self._service.alist_for_parent(owner)
                 if task_id is not None:
-                    return json.dumps(self._manager.check(task_id, owner).as_dict(), ensure_ascii=False)
-                return json.dumps({
-                    **self._model_options(),
-                    "tasks": [status.as_dict()
-                              for status in self._manager.statuses_for_session(owner, include_history=False).values()],
-                }, ensure_ascii=False)
+                    for record in records:
+                        if record["task_id"] == task_id:
+                            return json.dumps(record, ensure_ascii=False)
+                    raise SubagentControlError("task unavailable")
+                return json.dumps({**self._model_options(), "tasks": records}, ensure_ascii=False)
             if action in {"send", "cancel"}:
                 if not task_id:
                     return ToolResult.error(f"Error: {action} requires task_id")
                 if action == "send":
-                    return json.dumps(await self._manager.send(task_id, owner, message))
-                status = await self._manager.cancel(task_id, owner)
-                return json.dumps(status.as_dict(), ensure_ascii=False)
+                    if not owner or not message or len(message.encode("utf-8")) > 8192:
+                        return ToolResult.error("Error: send requires a non-empty message of at most 8192 UTF-8 bytes")
+                    request = current_request_context()
+                    return await self._service.send_message(task_id, owner, message, sender_generation=request.session_generation if request else None)
+                if not owner:
+                    raise SubagentControlError("task unavailable")
+                status = await self._service.cancel(task_id, owner)
+                return json.dumps(status, ensure_ascii=False)
             return ToolResult.error("Error: unknown subagent action")
         except SubagentControlError as exc:
             return ToolResult.error(f"Error: {exc}")
@@ -179,18 +189,10 @@ class SubagentTool(Tool):
         model_preset: str | None,
     ) -> str:
         request_ctx = current_request_context()
-        if request_ctx is None or request_ctx.runtime is None:
-            return ToolResult.error("Error: create requires an active model runtime")
+        if request_ctx is None:
+            return ToolResult.error("Error: create requires an active request")
         resolver = self._model_runtime_resolver
         selected = resolver.subagent_model_preset if model_preset is None and resolver is not None else model_preset
-        runtime = request_ctx.runtime
-        if selected is not None and selected != "":
-            try:
-                if resolver is None:
-                    raise ValueError("No model presets are configured")
-                runtime = resolver.resolve_preset(selected)
-            except (KeyError, ValueError) as exc:
-                return ToolResult.error(f"Error: {exc}. {self._model_selection_hint()}")
         origin_channel = request_ctx.channel
         origin_chat_id = request_ctx.chat_id
         session_key = request_ctx.session_key or (
@@ -204,20 +206,22 @@ class SubagentTool(Tool):
                 "Error: this session cannot receive background subagent results, and synchronous execution is disabled."
             )
         inline = self._allow_sync and (wait or requires_inline)
-        method = self._manager.run_inline if inline else self._manager.spawn
-        return await method(
-            task=task,
-            runtime=runtime,
-            label=label,
-            origin_channel=origin_channel,
-            origin_chat_id=origin_chat_id,
-            session_key=session_key,
-            origin_message_id=request_ctx.message_id,
-            origin_turn_id=request_ctx.turn_id,
-            temperature=temperature,
-            workspace_scope=current_workspace_scope(),
-            session_policy=SessionPolicy(
-                persist=request_ctx.persist_session,
-                log_content=request_ctx.log_content,
-            ),
-        )
+        try:
+            return await self._service.create(
+                task=task,
+                parent_key=session_key,
+                origin_message_id=request_ctx.message_id,
+                origin_turn_id=request_ctx.turn_id,
+                label=label,
+                temperature=temperature,
+                model_preset=selected or None,
+                wait=inline,
+                workspace_scope=current_workspace_scope(),
+                session_policy=SessionPolicy(
+                    persist=request_ctx.persist_session,
+                    log_content=request_ctx.log_content,
+                ),
+                parent_generation=request_ctx.session_generation,
+            )
+        except SubagentControlError as exc:
+            return ToolResult.error(f"Error: {exc}")

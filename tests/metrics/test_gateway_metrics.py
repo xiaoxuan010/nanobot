@@ -6,10 +6,10 @@ import asyncio
 from collections.abc import Iterator
 
 import pytest
+from agent.session_helpers import make_agent_loop, stop_loop
 from prometheus_client.parser import text_string_to_metric_families
 
 from nanobot.agent.hook import AgentHook, AgentHookContext
-from nanobot.agent.loop import AgentLoop
 from nanobot.agent.runner import AgentRunner, AgentRunSpec
 from nanobot.agent.tools.base import Tool, ToolResult
 from nanobot.agent.tools.execution import execute_tool_calls
@@ -214,16 +214,16 @@ async def test_main_and_subagent_are_wired_to_the_same_registry(tmp_path):
         LLMResponse(content="main answer", usage=LLMUsage.reported(input_tokens=10, output_tokens=2)),
         LLMResponse(content="child answer", usage=LLMUsage.reported(input_tokens=20, output_tokens=3)),
     ]))
-    loop = AgentLoop(bus, provider, tmp_path, tool_registry=ToolRegistry(), metrics=metrics)
-    await loop.process_direct("hello")
-    await loop.subagents.spawn(
-        "answer the child task", runtime=LLMRuntime.capture(provider, "selected-agent", context_window_tokens=32000),
-    )
-    await asyncio.wait_for(bus.consume_inbound(), 10)
-    assert sample(metrics, "nanobot_agent_runs_total", agent_type="main", source="user", outcome="success") == 1
-    # A standalone child task inherits the system source when no parent run is bound.
-    assert sample(metrics, "nanobot_agent_runs_total", agent_type="subagent", source="system", outcome="success") == 1
-    await loop.aclose()
+    loop = make_agent_loop(bus=bus, provider=provider, workspace=tmp_path, tool_registry=ToolRegistry(), metrics=metrics)
+    await loop.process_direct("hello", session_key="websocket:metrics")
+    parent = await loop.sessions.state.get_header("websocket:metrics")
+    worker = asyncio.create_task(loop.run())
+    try:
+        await loop.subagents.create("answer the child task", parent_key=parent.key, parent_generation=parent.generation, wait=True)
+        assert sample(metrics, "nanobot_agent_runs_total", agent_type="main", source="user", outcome="success") == 1
+        assert sample(metrics, "nanobot_agent_runs_total", agent_type="subagent", source="system", outcome="success") == 1
+    finally:
+        await stop_loop(loop, worker, timeout=5)
 
 
 class OutcomeTool(Tool):

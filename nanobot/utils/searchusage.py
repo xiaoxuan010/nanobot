@@ -7,79 +7,29 @@ from typing import Any, cast
 
 @dataclass
 class SearchUsageInfo:
-    """Structured usage info returned by a provider fetcher."""
-
     provider: str
     supported: bool = False
     error: str | None = None
 
-    # Usage counters (None = not available for this provider)
     used: int | None = None
     limit: int | None = None
     remaining: int | None = None
-    reset_date: str | None = None    # ISO date string, e.g. "2026-05-01"
+    reset_date: str | None = None
 
-    # Tavily-specific breakdown
     search_used: int | None = None
     extract_used: int | None = None
     crawl_used: int | None = None
-
-    def format(self) -> str:
-        """Return a human-readable multi-line string for /status output."""
-        lines: list[str] = [f"🔍 Web Search: {self.provider}"]
-
-        if not self.supported:
-            lines.append("   Usage tracking: not available for this provider")
-            return "\n".join(lines)
-
-        if self.error:
-            lines.append(f"   Usage: unavailable ({self.error})")
-            return "\n".join(lines)
-
-        if self.used is not None and self.limit is not None:
-            lines.append(f"   Usage: {self.used} / {self.limit} requests")
-        elif self.used is not None:
-            lines.append(f"   Usage: {self.used} requests")
-
-        breakdown_parts: list[str] = []
-        if self.search_used is not None:
-            breakdown_parts.append(f"Search: {self.search_used}")
-        if self.extract_used is not None:
-            breakdown_parts.append(f"Extract: {self.extract_used}")
-        if self.crawl_used is not None:
-            breakdown_parts.append(f"Crawl: {self.crawl_used}")
-        if breakdown_parts:
-            lines.append(f"   Breakdown: {' | '.join(breakdown_parts)}")
-
-        if self.remaining is not None:
-            lines.append(f"   Remaining: {self.remaining} requests")
-
-        if self.reset_date:
-            lines.append(f"   Resets: {self.reset_date}")
-
-        return "\n".join(lines)
 
 
 async def fetch_search_usage(
     provider: str,
     api_key: str | None = None,
 ) -> SearchUsageInfo:
-    """
-    Fetch usage info for the configured web search provider.
-
-    Args:
-        provider: Provider name (e.g. "tavily", "brave", "duckduckgo").
-        api_key:  API key for the provider (falls back to env vars).
-
-    Returns:
-        SearchUsageInfo with populated fields where available.
-    """
     p = (provider or "duckduckgo").strip().lower()
 
     if p == "tavily":
         return await _fetch_tavily_usage(api_key)
     else:
-        # brave, duckduckgo, searxng, jina, unknown — no usage API
         return SearchUsageInfo(provider=p, supported=False)
 
 

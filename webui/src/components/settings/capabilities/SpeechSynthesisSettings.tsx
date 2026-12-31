@@ -14,8 +14,8 @@ export const DEFAULT_SPEECH_SYNTHESIS_FORM: SpeechSynthesisSettingsUpdate = {
   voice: "",
 };
 
-export function speechSynthesisFormFromPayload(payload: SettingsPayload): SpeechSynthesisSettingsUpdate {
-  const speech = payload.speech_synthesis;
+export function speechSynthesisFormFromPayload(payload: SettingsPayload | null): SpeechSynthesisSettingsUpdate {
+  const speech = payload?.speech_synthesis;
   return speech ? {
     enabled: speech.enabled,
     apiBase: speech.api_base,

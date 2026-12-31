@@ -4,8 +4,8 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from agent.session_helpers import make_agent_loop
 
-from nanobot.agent.loop import AgentLoop
 from nanobot.bus.delivery import DeliveryRejectedError
 from nanobot.bus.events import InboundMessage, OutboundMessage
 from nanobot.bus.queue import MessageBus
@@ -152,7 +152,7 @@ async def test_existing_group_session_is_rejected_before_model_request(tmp_path,
     provider.estimate_prompt_tokens.return_value = (1000, "test")
     provider.aclose = AsyncMock()
     provider.chat_stream_with_retry = AsyncMock(return_value=LLMResponse(content="answer"))
-    loop = AgentLoop(bus=channel.bus, provider=provider, workspace=tmp_path, model="test-model")
+    loop = make_agent_loop(bus=channel.bus, provider=provider, workspace=tmp_path, model="test-model")
     loop.turn_policy_provider = channel.turn_policy
     try:
         await loop.sessions.state.get("napcat:group:200")

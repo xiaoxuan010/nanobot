@@ -48,7 +48,6 @@ def _project_tool_event_value(value: object) -> _JSONValue:
 
 
 def project_tool_events(events: list[dict[str, Any]]) -> list[dict[str, _JSONValue]]:
-    """Build WebUI-safe tool events without mutating model-facing results."""
     projected_events: list[dict[str, _JSONValue]] = []
     for event in events:
         projected = _project_tool_event_value(cast(object, event))
@@ -71,6 +70,9 @@ class RecoveryStateWirePayload(_ChatWirePayload):
     reason: NotRequired[str]
     can_continue: NotRequired[bool]
     failure_error_kind: NotRequired[str]
+    failure_provider: NotRequired[str]
+    failure_model: NotRequired[str]
+    failure_detail: NotRequired[str]
     reply_preserved: NotRequired[bool]
 
 
@@ -81,6 +83,12 @@ class RetryStatusWirePayload(_ChatWirePayload):
     max_attempts: NotRequired[int]
     error_kind: str
     retry_after_s: NotRequired[float]
+
+
+class TurnFailureNoticeWirePayload(_ChatWirePayload):
+    event: Literal["turn_failure_notice"]
+    failure_kind: Literal["model", "tool", "internal"]
+    failure_error_kind: NotRequired[str]
 
 
 class TurnEndWirePayload(_ChatWirePayload):
@@ -120,22 +128,17 @@ class ContextCompactionWirePayload(_ChatWirePayload):
     reason: NotRequired[CompactionReason]
 
 
-class SubagentTaskWirePayload(_ChatWirePayload):
-    event: Literal["subagent_task"]
-    task: dict[str, object]
-
-
 class MessageWirePayload(_ChatWirePayload):
     event: Literal["message"]
     text: str
     side_channel: NotRequired[Literal[True]]
+    command_result: NotRequired[dict[str, object]]
     render_as: NotRequired[Literal["text"]]
     media: NotRequired[list[str]]
     media_urls: NotRequired[list[dict[str, str]]]
     reply_to: NotRequired[str]
     latency_ms: NotRequired[int]
     tool_events: NotRequired[list[dict[str, _JSONValue]]]
-    agent_ui: NotRequired[object]
     kind: NotRequired[Literal["tool_hint", "progress"]]
 
 
@@ -143,6 +146,7 @@ class StreamWirePayload(_ChatWirePayload):
     event: Literal["delta", "stream_end", "reasoning_delta", "reasoning_end"]
     text: NotRequired[str]
     stream_id: NotRequired[str]
+    text_from_seq: NotRequired[int]
     resuming: NotRequired[bool]
     merge_next: NotRequired[bool]
 
@@ -177,8 +181,11 @@ class UserInputWirePayload(_ChatWirePayload):
     input_id: NotRequired[str]
 
 
+PairingChange: TypeAlias = Literal["pairing_changed", "mobile_devices_changed"]
+
+
 class PairingChangedWirePayload(TypedDict):
-    event: Literal["pairing_changed"]
+    event: PairingChange
 
 
 class RuntimeModelWirePayload(TypedDict):
@@ -199,9 +206,9 @@ class TurnModelWirePayload(_ChatWirePayload):
 WebUIWirePayload: TypeAlias = (
     ModelRequestWirePayload |
     RetryStatusWirePayload | ContextCompactionWirePayload | RecoveryStateWirePayload | TurnEndWirePayload
-    | SubagentTaskWirePayload | MessageWirePayload | StreamWirePayload | FileEditWirePayload
+    | MessageWirePayload | StreamWirePayload | FileEditWirePayload
     | GoalStateWirePayload | GoalStatusWirePayload | SessionUpdatedWirePayload | UserInputWirePayload
-    | PairingChangedWirePayload | RuntimeModelWirePayload | TurnModelWirePayload
+    | PairingChangedWirePayload | RuntimeModelWirePayload | TurnModelWirePayload | TurnFailureNoticeWirePayload
 )
 WebUIWirePersistence: TypeAlias = Literal[
     "transient",
@@ -214,7 +221,6 @@ def encode_recovery_state(
     chat_id: str,
     event: RecoveryStateEvent,
 ) -> RecoveryStateWirePayload:
-    """Project one transient recovery transition onto its stable wire shape."""
     payload: RecoveryStateWirePayload = {
         "event": "recovery_state",
         "chat_id": chat_id,
@@ -228,6 +234,12 @@ def encode_recovery_state(
         payload["can_continue"] = event.can_continue
     if event.failure_error_kind is not None:
         payload["failure_error_kind"] = event.failure_error_kind
+    if event.failure_provider:
+        payload["failure_provider"] = event.failure_provider
+    if event.failure_model:
+        payload["failure_model"] = event.failure_model
+    if event.failure_detail:
+        payload["failure_detail"] = event.failure_detail
     if event.reply_preserved is not None:
         payload["reply_preserved"] = event.reply_preserved
     return payload
@@ -237,7 +249,6 @@ def encode_context_compaction(
     chat_id: str,
     event: ContextCompactionEvent,
 ) -> ContextCompactionWirePayload:
-    """Project one summary-free compaction transition onto its stable wire shape."""
     payload: ContextCompactionWirePayload = {
         "event": "context_compaction",
         "chat_id": chat_id,
@@ -251,8 +262,6 @@ def encode_context_compaction(
 
 @dataclass(frozen=True)
 class NotificationProjection:
-    """Allowlisted public payload and its durability policy."""
-
     payload: WebUIWirePayload
     persistence: WebUIWirePersistence = "transient"
     deliver_offline: bool = False
@@ -262,9 +271,8 @@ class NotificationProjection:
 
 def project_notification(
     chat_id: str, event: AgentEvent | None, metadata: Mapping[str, object] | None = None,
-    *, context_graph: ContextGraph | None = None,
+    *, context_graph: ContextGraph | None = None, context_snapshot: ContextSnapshot | None = None,
 ) -> NotificationProjection | None:
-    """Keep notification serialization and persistence decisions at one boundary."""
     if isinstance(event, ModelRequestEvent):
         payload: ModelRequestWirePayload = {
             "event": "model_request", "chat_id": chat_id,
@@ -288,6 +296,8 @@ def project_notification(
         compaction_payload = encode_context_compaction(chat_id, event)
         if context_graph is not None:
             compaction_payload["context_graph"] = context_graph
+        if context_snapshot is not None:
+            compaction_payload["context_snapshot"] = context_snapshot
         return NotificationProjection(
             compaction_payload,
             persistence="transient" if event.phase == "started" else "turn_activity",
@@ -306,7 +316,6 @@ def encode_retry_status(
     event: RetryStatusEvent,
     metadata: Mapping[str, object] | None = None,
 ) -> RetryStatusWirePayload:
-    """Project one transient retry transition onto its stable wire shape."""
     payload: RetryStatusWirePayload = {
         "event": "retry_status",
         "chat_id": chat_id,
@@ -327,7 +336,6 @@ def encode_turn_end(
     event: TurnEndEvent,
     metadata: Mapping[str, object] | None = None,
 ) -> TurnEndWirePayload:
-    """Project a completed turn without leaking internal metadata onto the wire."""
     payload: TurnEndWirePayload = {
         "event": "turn_end",
         "chat_id": chat_id,
