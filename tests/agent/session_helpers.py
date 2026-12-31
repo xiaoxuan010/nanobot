@@ -58,6 +58,7 @@ def make_agent_loop(
     provider_signature: tuple[object, ...] | None = None,
     preset_snapshot_loader: PresetSnapshotLoader | None = None,
     preset_catalog_loader: PresetCatalogLoader | None = None,
+    subagent_model_preset: str | None = None,
     max_tool_iterations: int | None = None, session_ttl_minutes: int = 0, timezone: str = "UTC",
     tools_config: ToolsConfig | None = None, network_config: NetworkConfig | None = None,
     tool_registry: ToolRegistry | None = None,
@@ -77,6 +78,7 @@ def make_agent_loop(
         model_presets=model_presets, model_preset=model_preset, provider_signature=provider_signature,
         provider_snapshot_loader=provider_snapshot_loader, preset_catalog_loader=preset_catalog_loader,
         preset_snapshot_loader=preset_snapshot_loader,
+        subagent_model_preset=subagent_model_preset,
     )
     resolved_tools_config = tools_config if tools_config is not None else ToolsConfig()
     resolved_network_config = network_config if network_config is not None else NetworkConfig()

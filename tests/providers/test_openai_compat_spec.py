@@ -1724,3 +1724,22 @@ def test_minimax_responses_uses_supported_reasoning_effort(effort):
         max_tokens=1024, temperature=1.0, reasoning_effort=effort, tool_choice=None,
     )
     assert body["reasoning"] == {"effort": "low" if effort in ("none", "minimal") else effort}
+
+
+def test_history_reasoning_preference_controls_only_completed_turns():
+    provider = OpenAICompatProvider(api_key="example", default_model="example-model",
+                                    spec=find_by_name("custom"), send_history_reasoning=False)
+    call = {"id": "call_tool", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
+    messages = [
+        {"role": "user", "content": "first"},
+        {"role": "assistant", "content": "done", "reasoning_content": "old thought", "_history_reasoning": True},
+        {"role": "user", "content": "next"},
+        {"role": "assistant", "content": "", "tool_calls": [call], "reasoning_content": "active thought"},
+        {"role": "tool", "tool_call_id": "call_tool", "content": "result"},
+    ]
+    kwargs = provider._build_kwargs(messages=messages, tools=None, model="example-model", max_tokens=100,
+                                    temperature=0.2, reasoning_effort=None, tool_choice=None)
+    sent = kwargs["messages"]
+    assert "reasoning_content" not in sent[1]
+    assert sent[3]["reasoning_content"] == "active thought"
+    assert messages[1]["reasoning_content"] == "old thought"

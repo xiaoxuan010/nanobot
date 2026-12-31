@@ -1204,3 +1204,35 @@ async def test_async_only_policy_rejects_sessions_without_background_delivery(tm
         assert not await loop.subagents.alist_for_parent("cli:oneshot")
     finally:
         await loop.aclose()
+
+
+@pytest.mark.asyncio
+async def test_subagent_model_selection_default_explicit_and_parent(tmp_path):
+    provider = _ScriptedProvider(lambda _call: LLMResponse(content="verified"))
+    bus = MessageBus()
+    presets = {
+        "parent": ModelPresetConfig(model="parent-model"),
+        "background": ModelPresetConfig(model="background-model"),
+        "other": ModelPresetConfig(model="other-model"),
+    }
+    loop = make_agent_loop(workspace=tmp_path, bus=bus, provider=provider, model_presets=presets,
+                           model_preset="parent", subagent_model_preset="background")
+    parent_key = "websocket:model-selection"
+    parent = await loop.sessions.state.get_header(parent_key)
+    await loop.set_session_model_preset(parent_key, "parent")
+    runtime = await loop.runtime_for_session(await loop.sessions.state.get_header(parent_key))
+    worker = asyncio.create_task(loop.run())
+    try:
+        ctx = RequestContext("websocket", "model-selection", session_key=parent_key,
+                             session_generation=parent.generation, runtime=runtime)
+        with request_context(ctx):
+            for selected in (None, "other", ""):
+                args = {"action": "create", "task": "verify", "wait": True}
+                if selected is not None:
+                    args["model_preset"] = selected
+                assert "verified" in await loop.tools.execute("subagent", args)
+            listed = json.loads(await loop.tools.execute("subagent", {"action": "check"}))
+        assert listed["default_model_preset"] == "background"
+        assert [call["model"] for call in provider.calls] == ["background-model", "other-model", "parent-model"]
+    finally:
+        await stop_loop(loop, worker, timeout=5)
