@@ -1,85 +1,35 @@
 import { useState } from "react";
-import { DEFAULT_SPEECH_SYNTHESIS_FORM, speechSynthesisFormFromPayload } from "@/components/settings/capabilities/SpeechSynthesisSettings";
+import { speechSynthesisFormFromPayload } from "./SpeechSynthesisSettings";
+import {
+  imageGenerationFormFromPayload, networkSafetyFormFromPayload,
+  transcriptionFormFromPayload, webSearchFormFromPayload,
+} from "@/application/settings/editors/capabilities";
+import type { SettingsPayload } from "@/lib/types";
 
-import {
-  DEFAULT_IMAGE_GENERATION_FORM,
-  imageGenerationFormFromPayload,
-} from "@/components/settings/capabilities/ImageGenerationSettings";
-import {
-  DEFAULT_NETWORK_SAFETY_FORM,
-  networkSafetyFormFromPayload,
-} from "@/components/settings/capabilities/SecuritySettings";
-import {
-  DEFAULT_TRANSCRIPTION_FORM,
-  transcriptionFormFromPayload,
-} from "@/components/settings/capabilities/TranscriptionSettings";
-import {
-  DEFAULT_WEB_SEARCH_FORM,
-  webSearchFormFromPayload,
-} from "@/components/settings/capabilities/WebSettings";
-import type {
-  ImageGenerationSettingsUpdate,
-  NetworkSafetySettingsUpdate,
-  SettingsPayload,
-  TranscriptionSettingsUpdate,
-  SpeechSynthesisSettingsUpdate,
-  WebSearchSettingsUpdate,
-} from "@/lib/types";
+type Section = "speech" | "image" | "voice" | "safety" | "web";
+type Errors = Partial<Record<Section, string>>;
 
-export function useCapabilitySettingsState(initialSettings: SettingsPayload | null) {
-  const [capabilityErrors, setCapabilityErrors] = useState<Partial<Record<"image" | "voice" | "speech" | "web" | "safety", string>>>({});
-  const [speechSynthesisSaving, setSpeechSynthesisSaving] = useState(false);
-  const [speechSynthesisForm, setSpeechSynthesisForm] = useState<SpeechSynthesisSettingsUpdate>(
-    () => initialSettings ? speechSynthesisFormFromPayload(initialSettings) : DEFAULT_SPEECH_SYNTHESIS_FORM,
-  );
-  const [webSearchSaving, setWebSearchSaving] = useState(false);
-  const [imageGenerationSaving, setImageGenerationSaving] = useState(false);
-  const [transcriptionSaving, setTranscriptionSaving] = useState(false);
-  const [networkSafetySaving, setNetworkSafetySaving] = useState(false);
-  const [webSearchForm, setWebSearchForm] = useState<WebSearchSettingsUpdate>(() =>
-    initialSettings ? webSearchFormFromPayload(initialSettings) : DEFAULT_WEB_SEARCH_FORM,
-  );
-  const [imageGenerationForm, setImageGenerationForm] = useState<ImageGenerationSettingsUpdate>(
-    () => initialSettings
-      ? imageGenerationFormFromPayload(initialSettings)
-      : DEFAULT_IMAGE_GENERATION_FORM,
-  );
-  const [transcriptionForm, setTranscriptionForm] = useState<TranscriptionSettingsUpdate>(
-    () => initialSettings ? transcriptionFormFromPayload(initialSettings) : DEFAULT_TRANSCRIPTION_FORM,
-  );
-  const [networkSafetyForm, setNetworkSafetyForm] = useState<NetworkSafetySettingsUpdate>(() =>
-    initialSettings ? networkSafetyFormFromPayload(initialSettings) : DEFAULT_NETWORK_SAFETY_FORM,
-  );
-  const [webSearchKeyVisible, setWebSearchKeyVisible] = useState(false);
-  const [webSearchKeyEditing, setWebSearchKeyEditing] = useState(false);
+export function useCapabilitySettingsState(initial: SettingsPayload | null) {
+  const [speechSynthesisForm, setSpeechSynthesisForm] = useState(() => speechSynthesisFormFromPayload(initial));
+  const [imageGenerationForm, setImageGenerationForm] = useState(() => imageGenerationFormFromPayload(initial));
+  const [networkSafetyForm, setNetworkSafetyForm] = useState(() => networkSafetyFormFromPayload(initial));
+  const [transcriptionForm, setTranscriptionForm] = useState(() => transcriptionFormFromPayload(initial));
+  const [webSearchForm, setWebSearchForm] = useState(() => webSearchFormFromPayload(initial));
+  const [saving, setSaving] = useState<Partial<Record<Section, boolean>>>({});
+  const [capabilityErrors, setCapabilityErrors] = useState<Errors>({});
+
+  function progress(section: Section, pending: boolean, message?: string) {
+    setSaving((prev) => ({ ...prev, [section]: pending }));
+    setCapabilityErrors((prev) => ({ ...prev, [section]: message }));
+  }
 
   return {
-    speechSynthesisForm,
-    speechSynthesisSaving,
-    setSpeechSynthesisForm,
-    setSpeechSynthesisSaving,
-    capabilityErrors,
-    setCapabilityErrors,
-    imageGenerationForm,
-    imageGenerationSaving,
-    networkSafetyForm,
-    networkSafetySaving,
-    setImageGenerationForm,
-    setImageGenerationSaving,
-    setNetworkSafetyForm,
-    setNetworkSafetySaving,
-    setTranscriptionForm,
-    setTranscriptionSaving,
-    setWebSearchForm,
-    setWebSearchKeyEditing,
-    setWebSearchKeyVisible,
-    setWebSearchSaving,
-    transcriptionForm,
-    transcriptionSaving,
-    webSearchForm,
-    webSearchKeyEditing,
-    webSearchKeyVisible,
-    webSearchSaving,
+    speechSynthesisForm, setSpeechSynthesisForm, speechSynthesisSaving: !!saving.speech,
+    imageGenerationForm, setImageGenerationForm, imageGenerationSaving: !!saving.image,
+    networkSafetyForm, setNetworkSafetyForm, networkSafetySaving: !!saving.safety,
+    transcriptionForm, setTranscriptionForm, transcriptionSaving: !!saving.voice,
+    webSearchForm, setWebSearchForm, webSearchSaving: !!saving.web,
+    capabilityErrors, setCapabilityErrors, progress,
   };
 }
 

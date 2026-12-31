@@ -57,7 +57,7 @@ async def test_adapter_retry_and_stream_attempts_have_separate_results(tmp_path)
         await bus.publish_outbound(OutboundMessage("recording", "private-chat", "answer"))
         await asyncio.wait_for(channel.delivered.wait(), 5)
         await bus.publish_outbound(OutboundMessage(
-            "recording", "private-chat", "", event=StreamDeltaEvent(content="delta"),
+            "recording", "private-chat", "delta", event=StreamDeltaEvent(content="delta"),
         ))
         await asyncio.wait_for(channel.streamed.wait(), 5)
         await bus.publish_outbound(OutboundMessage(

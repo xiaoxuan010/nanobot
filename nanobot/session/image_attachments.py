@@ -1,16 +1,15 @@
-"""Durable user image blocks and their model-facing replay projection."""
-
 from __future__ import annotations
 
 import re
 from collections.abc import Sequence
 from hashlib import sha256
-from typing import NotRequired, TypedDict, cast
+from typing import Any, NotRequired, TypedDict, cast
 
 from nanobot.config.paths import get_data_dir
 from nanobot.providers.image_input import REPLAYED_IMAGE_META
 from nanobot.session.message_content import IMAGE_ATTACHMENT_TYPE
 from nanobot.utils.atomic_file import atomic_write_text, io_path, read_atomic_bytes
+from nanobot.utils.helpers import image_path_in_text, image_placeholder_text
 
 _IMAGE_ID = re.compile(r"[0-9a-f]{64}")
 IMAGE_UNAVAILABLE = "[Previous image unavailable]"
@@ -20,14 +19,26 @@ class ImageAttachment(TypedDict):
     type: str
     id: str
     path: NotRequired[str]
+    _meta: NotRequired[dict[str, int]]
 
 
-def persist_user_image_blocks(content: Sequence[object]) -> list[object]:
-    """Replace inline images with attachment references for session replay."""
+def image_source_block(path: str) -> dict[str, Any]:
+    return {"type": "text", "text": image_placeholder_text(path), "_meta": {"image_source": True}}
+
+
+def _media_index(block: dict[str, object]) -> int | None:
+    meta = block.get("_meta")
+    index = cast(dict[str, object], meta).get("media_index") if isinstance(meta, dict) else None
+    return index if isinstance(index, int) else None
+
+
+def persist_user_image_blocks(content: Sequence[object], *, store_images: bool = True, media: Sequence[str] = ()) -> list[object]:
     stored: list[object] = []
     for value in content:
         block = cast(dict[str, object], value) if isinstance(value, dict) else {}
-        image = block.get("image_url")
+        if block.get("_meta") == {"image_source": True}:
+            continue
+        image = block.get("image_url") if store_images else None
         url = cast(dict[str, object], image).get("url") if isinstance(image, dict) else None
         if block.get("type") != "image_url" or not isinstance(url, str) or not url.startswith("data:image/"):
             stored.append(cast(object, value))
@@ -40,34 +51,49 @@ def persist_user_image_blocks(content: Sequence[object]) -> list[object]:
             atomic_write_text(path, url)
         ref: ImageAttachment = {"type": IMAGE_ATTACHMENT_TYPE, "id": image_id}
         meta = block.get("_meta")
+        index = _media_index(block)
         if isinstance(meta, dict) and isinstance(source := cast(dict[str, object], meta).get("path"), str):
-            ref["path"] = source
+            # Inline group images may not have a corresponding entry in message.media.
+            # Ordinary attachments already have this path in media; avoid duplicating it.
+            if index is None or not 0 <= index < len(media) or media[index] != source:
+                ref["path"] = source
+        if index is not None:
+            ref["_meta"] = {"media_index": index}
         stored.append(ref)
     return stored
 
 
-def replay_user_image_blocks(content: Sequence[object]) -> list[object]:
-    """Materialize the selected user blocks for a model request."""
+def replay_user_image_blocks(content: Sequence[object], media: Sequence[str] = ()) -> list[object]:
     replay: list[object] = []
+    position = 0
     for value in content:
         block = cast(dict[str, object], value) if isinstance(value, dict) else {}
+        if block.get("type") not in (IMAGE_ATTACHMENT_TYPE, "image_url"):
+            replay.append(cast(object, value))
+            continue
+        index = _media_index(block)
+        if index is None:
+            index = position
+        position += 1
         if block.get("type") == IMAGE_ATTACHMENT_TYPE:
             url = _load_image(block.get("id"))
-            if url is not None:
-                meta: dict[str, object] = {REPLAYED_IMAGE_META: True}
-                if isinstance(source := block.get("path"), str):
-                    meta["path"] = source
-                replay.append({"type": "image_url", "image_url": {"url": url}, "_meta": meta})
-            else:
+            if url is None:
                 replay.append({"type": "text", "text": IMAGE_UNAVAILABLE})
-        elif block.get("type") == "image_url":
-            # Legacy and temporary sessions can contain inline images.
-            saved_meta = block.get("_meta")
-            meta = dict(cast(dict[str, object], saved_meta)) if isinstance(saved_meta, dict) else {}
-            meta[REPLAYED_IMAGE_META] = True
-            replay.append({**block, "_meta": meta})
+                continue
+            source = block.get("path")
+            block = {"type": "image_url", "image_url": {"url": url}}
         else:
-            replay.append(cast(object, value))
+            source = None
+        saved_meta = block.get("_meta")
+        meta = dict(cast(dict[str, object], saved_meta)) if isinstance(saved_meta, dict) else {}
+        path = source or meta.get("path") or (media[index] if 0 <= index < len(media) else None)
+        if isinstance(path, str) and path:
+            meta["path"] = path
+            text_blocks = (cast(dict[str, object], b) for b in content if isinstance(b, dict))
+            if media and not any(b.get("type") == "text" and image_path_in_text(path, str(b.get("text", ""))) for b in text_blocks):
+                replay.append(image_source_block(path))
+        meta[REPLAYED_IMAGE_META] = True
+        replay.append({**block, "_meta": meta})
     return replay
 
 

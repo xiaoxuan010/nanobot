@@ -6,8 +6,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
+from agent.session_helpers import make_agent_loop
 
-from nanobot.agent.loop import AgentLoop
 from nanobot.agent.tools.registry import ToolRegistry
 from nanobot.bus.events import InboundMessage
 from nanobot.channels.napcat.group_agent import OBSERVATION_KEY, GroupMessage
@@ -154,7 +154,7 @@ async def test_voice_reply_finishes_without_another_model_request(voice_config, 
         ]),
         LLMResponse(content="unexpected extra model request"),
     ])
-    loop = AgentLoop(bus=ch.bus, provider=provider, workspace=tmp_path, model="test-model")
+    loop = make_agent_loop(bus=ch.bus, provider=provider, workspace=tmp_path, model="test-model")
     loop.turn_policy_provider = ch.turn_policy
     try:
         assert await loop._process_message(group_input()) is None

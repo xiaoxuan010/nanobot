@@ -7,14 +7,15 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from agent.session_helpers import make_agent_loop
 
-from nanobot.agent.loop import AgentLoop
 from nanobot.agent.tools.context import RequestContext, request_context
 from nanobot.agent.tools.registry import ToolRegistry
 from nanobot.bus.events import InboundMessage, OutboundMessage
 from nanobot.bus.queue import MessageBus
 from nanobot.channels.napcat.group_rendering import inline_text
 from nanobot.channels.qq.runtime import QQChannel, _make_bot_class
+from nanobot.command.results import message_text
 from nanobot.config.schema import ModelPresetConfig
 from nanobot.providers.base import GenerationSettings, LLMResponse, ToolCallRequest
 from nanobot.providers.factory import ProviderSnapshot
@@ -140,12 +141,13 @@ async def test_group_mentions_keep_nickname_in_model_context(gateway, tmp_path, 
     msg = await batch(channel)
     assert msg.sender_id == "member" and msg.content == "text nick"
     provider = MagicMock()
+    provider.provider_name = "custom"
     provider.generation = GenerationSettings()
     provider.aclose = AsyncMock()
     provider.can_resume_conversation_state.return_value = False
     provider.estimate_prompt_tokens.return_value = (1000, "test")
     provider.chat_stream_with_retry = AsyncMock(return_value=LLMResponse(content="answer"))
-    loop = AgentLoop(bus=channel.bus, provider=provider, workspace=tmp_path, model="test-model")
+    loop = make_agent_loop(bus=channel.bus, provider=provider, workspace=tmp_path, model="test-model")
     try:
         await loop._process_message(msg)
         messages = provider.chat_stream_with_retry.call_args.kwargs["messages"]
@@ -167,16 +169,17 @@ async def test_group_model_status_dispatches_without_inference(gateway, tmp_path
     msg = await batch(channel)
     assert msg.content == "/model"
     provider = MagicMock()
+    provider.provider_name = "custom"
     provider.generation = GenerationSettings()
     provider.aclose = AsyncMock()
     provider.can_resume_conversation_state.return_value = False
     provider.chat_stream_with_retry = AsyncMock()
-    loop = AgentLoop(bus=channel.bus, provider=provider, workspace=tmp_path, model="test-model")
+    loop = make_agent_loop(bus=channel.bus, provider=provider, workspace=tmp_path, model="test-model")
     try:
         reply = await loop._process_message(msg)
-        assert reply is not None and "Current model: `test-model`" in reply.content
+        assert reply is not None and "Current model: `test-model`" in message_text(reply)
         provider.chat_stream_with_retry.assert_not_awaited()
-        await channel.send(reply)
+        await channel.send_command_result(reply)
         assert api.post_group_message.call_args.kwargs["msg_id"] == "query"
     finally:
         await loop.aclose()
@@ -187,6 +190,7 @@ async def test_group_model_status_dispatches_without_inference(gateway, tmp_path
 async def test_model_switch_applies_to_mentions_and_observed_group_messages(gateway, tmp_path):
     channel, emit, api = gateway
     provider = MagicMock()
+    provider.provider_name = "custom"
     provider.generation = GenerationSettings()
     provider.aclose = AsyncMock()
     provider.can_resume_conversation_state.return_value = False
@@ -206,7 +210,7 @@ async def test_model_switch_applies_to_mentions_and_observed_group_messages(gate
             signature=(name, presets[name].model),
         )
 
-    loop = AgentLoop(
+    loop = make_agent_loop(
         bus=channel.bus, provider=provider, workspace=tmp_path, model="default-model",
         model_presets=presets, preset_snapshot_loader=load_preset,
     )
@@ -214,8 +218,8 @@ async def test_model_switch_applies_to_mentions_and_observed_group_messages(gate
     try:
         await emit("switch", "GROUP_AT_MESSAGE_CREATE", content="/model quality")
         switch = await loop._process_message(await batch(channel))
-        assert switch is not None and "Switched model preset to `quality`" in switch.content
-        await channel.send(switch)
+        assert switch is not None and "Switched model preset to `quality`" in message_text(switch)
+        await channel.send_command_result(switch)
         assert api.post_group_message.call_args.kwargs["msg_id"] == "switch"
 
         await emit("mention", "GROUP_AT_MESSAGE_CREATE")
@@ -237,11 +241,11 @@ async def test_model_switch_applies_to_mentions_and_observed_group_messages(gate
 
         await emit("status", "GROUP_AT_MESSAGE_CREATE", content="/model")
         status = await loop._process_message(await batch(channel))
-        assert status is not None and "Current model: `quality-model`" in status.content
+        assert status is not None and "Current model: `quality-model`" in message_text(status)
 
         await emit("other", "GROUP_AT_MESSAGE_CREATE", group_openid="another", content="/model")
         other = await loop._process_message(await batch(channel))
-        assert other is not None and "Current model: `default-model`" in other.content
+        assert other is not None and "Current model: `default-model`" in message_text(other)
     finally:
         await loop.aclose()
         await loop.sessions.state.aclose()
@@ -279,6 +283,7 @@ async def test_model_decides_from_group_context(gateway, tmp_path, action):
     await emit("question")
     await emit("followup")
     provider = MagicMock()
+    provider.provider_name = "custom"
     provider.generation = GenerationSettings()
     provider.aclose = AsyncMock()
     provider.can_resume_conversation_state.return_value = False
@@ -288,7 +293,7 @@ async def test_model_decides_from_group_context(gateway, tmp_path, action):
         tool_calls=[ToolCallRequest(id="decision", name=action,
                                     arguments={} if action == "stay_silent" else {"content": "answer"})],
     ))
-    loop = AgentLoop(bus=channel.bus, provider=provider, workspace=tmp_path, model="test-model")
+    loop = make_agent_loop(bus=channel.bus, provider=provider, workspace=tmp_path, model="test-model")
     loop.turn_policy_provider = channel.turn_policy
     try:
         assert await loop._process_message(await batch(channel)) is None
@@ -318,6 +323,7 @@ async def test_receive_all_image_is_native_model_input_and_available_in_later_hi
     download = AsyncMock(return_value=str(picture))
     monkeypatch.setattr(channel, "_download_to_media_dir_chunked", download)
     provider = MagicMock()
+    provider.provider_name = "custom"
     provider.generation = GenerationSettings()
     provider.aclose = AsyncMock()
     provider.can_resume_conversation_state.return_value = False
@@ -325,7 +331,7 @@ async def test_receive_all_image_is_native_model_input_and_available_in_later_hi
     provider.chat_stream_with_retry = AsyncMock(return_value=LLMResponse(
         content="", tool_calls=[ToolCallRequest(id="silent", name="stay_silent", arguments={})],
     ))
-    loop = AgentLoop(bus=channel.bus, provider=provider, workspace=tmp_path, model="test-model")
+    loop = make_agent_loop(bus=channel.bus, provider=provider, workspace=tmp_path, model="test-model")
     loop.turn_policy_provider = channel.turn_policy
     channel._session_manager = loop.sessions
     try:
@@ -502,6 +508,7 @@ async def test_voice_download_and_native_send(gateway, monkeypatch, tmp_path):
 async def test_native_reply_through_agent_loop(gateway, tmp_path):
     channel, emit, api = gateway
     provider = MagicMock()
+    provider.provider_name = "custom"
     provider.generation = GenerationSettings()
     provider.aclose = AsyncMock()
     provider.can_resume_conversation_state.return_value = False
@@ -511,7 +518,7 @@ async def test_native_reply_through_agent_loop(gateway, tmp_path):
                         arguments={"message_id": "#entry", "content": "response", "mentions": ["member"]}),
     ]))
     api._http.request.return_value = {"id": "reply-id", "ext_info": {"ref_idx": "ref-reply"}}
-    loop = AgentLoop(bus=channel.bus, provider=provider, workspace=tmp_path, model="test-model")
+    loop = make_agent_loop(bus=channel.bus, provider=provider, workspace=tmp_path, model="test-model")
     loop.turn_policy_provider = channel.turn_policy
     channel._session_manager = loop.sessions
     try:
@@ -534,6 +541,7 @@ async def test_direct_native_reply_uses_ids_visible_to_agent(gateway, tmp_path, 
     channel.config.ack_message = ""
     monkeypatch.setattr("nanobot.config.loader.load_config", Config)
     provider = MagicMock()
+    provider.provider_name = "custom"
     provider.generation = GenerationSettings()
     provider.aclose = AsyncMock()
     provider.can_resume_conversation_state.return_value = False
@@ -552,7 +560,7 @@ async def test_direct_native_reply_uses_ids_visible_to_agent(gateway, tmp_path, 
 
     provider.chat_stream_with_retry = AsyncMock(side_effect=act)
     api._http.request.return_value = {"id": "reply-id", "ext_info": {"ref_idx": "ref-reply"}}
-    loop = AgentLoop(bus=channel.bus, provider=provider, workspace=tmp_path, model="test-model")
+    loop = make_agent_loop(bus=channel.bus, provider=provider, workspace=tmp_path, model="test-model")
     loop.turn_policy_provider = channel.turn_policy
     channel._session_manager = loop.sessions
     try:

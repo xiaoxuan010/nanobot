@@ -1,0 +1,60 @@
+{
+  "setup": {
+    "docsLabel": "Otwórz instrukcję konfiguracji NapCat",
+    "officialLabel": "Otwórz dokumentację NapCat",
+    "fields": {
+      "wsUrl": {
+        "label": "Adres URL WebSocket",
+        "placeholder": "ws://127.0.0.1:3001"
+      },
+      "accessToken": {
+        "label": "Token dostępu",
+        "placeholder": "Opcjonalny token"
+      },
+      "groupPolicy": {
+        "label": "Zasady w grupach",
+        "choices": {
+          "mention": "Tylko wzmianki",
+          "open": "Wszystkie wiadomości"
+        }
+      },
+      "allowFrom": {
+        "label": "Dozwoleni użytkownicy",
+        "placeholder": "Identyfikatory QQ oddzielone przecinkami"
+      },
+      "groupPolicyOverrides": {
+        "label": "Wyjątki dla grup (JSON)"
+      },
+      "welcomeNewMembers": {
+        "label": "Witaj nowych członków",
+        "choices": {
+          "true": "Włączone",
+          "false": "Wyłączone"
+        }
+      },
+      "maxImageBytes": {
+        "label": "Maksymalny rozmiar obrazu (bajty)"
+      },
+      "allowGroups": {
+        "label": "Dozwolone grupy",
+        "placeholder": "ID grup rozdzielone przecinkami; puste: brak grup"
+      },
+      "groupAgent_enabled": {
+        "label": "Autonomiczne odpowiedzi grupowe",
+        "choices": {
+          "true": "Wł.",
+          "false": "Wył."
+        }
+      },
+      "groupAgent_groups": {
+        "label": "Grupy autonomicznych odpowiedzi"
+      },
+      "groupAgent_batchSeconds": {
+        "label": "Okno zwykłych wiadomości (sekundy)"
+      },
+      "groupAgent_directedBatchSeconds": {
+        "label": "Okno wiadomości skierowanych (sekundy)"
+      }
+    }
+  }
+}

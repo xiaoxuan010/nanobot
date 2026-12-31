@@ -1,0 +1,60 @@
+{
+  "setup": {
+    "docsLabel": "מדריך להגדרת NapCat",
+    "officialLabel": "תיעוד NapCat",
+    "fields": {
+      "wsUrl": {
+        "label": "כתובת WebSocket",
+        "placeholder": "ws://127.0.0.1:3001"
+      },
+      "accessToken": {
+        "label": "אסימון גישה",
+        "placeholder": "אסימון גישה (לא חובה)"
+      },
+      "groupPolicy": {
+        "label": "כללים לקבוצות",
+        "choices": {
+          "mention": "אזכורים בלבד",
+          "open": "כל ההודעות"
+        }
+      },
+      "allowFrom": {
+        "label": "משתמשים מורשים",
+        "placeholder": "מזהי QQ בהפרדה בפסיקים"
+      },
+      "groupPolicyOverrides": {
+        "label": "חריגים לכללי הקבוצות (JSON)"
+      },
+      "welcomeNewMembers": {
+        "label": "שליחת ברכה למצטרפים לקבוצה",
+        "choices": {
+          "true": "פעיל",
+          "false": "כבוי"
+        }
+      },
+      "maxImageBytes": {
+        "label": "מגבלת גודל תמונה (בתים)"
+      },
+      "allowGroups": {
+        "label": "קבוצות מורשות",
+        "placeholder": "מזהי קבוצות, מופרדים בפסיקים; ריק: אין קבוצות"
+      },
+      "groupAgent_enabled": {
+        "label": "תשובות אוטונומיות בקבוצות",
+        "choices": {
+          "true": "פעיל",
+          "false": "כבוי"
+        }
+      },
+      "groupAgent_groups": {
+        "label": "קבוצות לתשובות אוטונומיות"
+      },
+      "groupAgent_batchSeconds": {
+        "label": "חלון הודעות רגילות (שניות)"
+      },
+      "groupAgent_directedBatchSeconds": {
+        "label": "חלון הודעות מכוונות (שניות)"
+      }
+    }
+  }
+}

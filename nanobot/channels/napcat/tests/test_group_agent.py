@@ -6,9 +6,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from agent.session_helpers import make_agent_loop
 from websockets.asyncio.server import serve
 
-from nanobot.agent.loop import AgentLoop
 from nanobot.agent.tools.context import RequestContext, request_context
 from nanobot.agent.tools.message import MessageTool
 from nanobot.agent.tools.registry import ToolRegistry
@@ -24,6 +24,7 @@ from nanobot.channels.napcat.group_agent import (
 from nanobot.channels.napcat.group_context import prepare_group_context
 from nanobot.channels.napcat.group_rendering import render_group_messages
 from nanobot.channels.napcat.runtime import NapcatChannel, NapcatConfig
+from nanobot.command.results import message_text
 from nanobot.providers.base import GenerationSettings, LLMResponse, ToolCallRequest
 from nanobot.security.workspace_access import (
     bind_workspace_scope,
@@ -221,7 +222,7 @@ async def test_runtime_steer_updates_reply_targets_and_avoids_final_roundtrip(tm
 
     provider.chat_stream_with_retry = model
     ch._call_action = AsyncMock(return_value={"data": {"message_id": 88}})
-    loop = AgentLoop(bus=ch.bus, provider=provider, workspace=tmp_path, model="test-model", max_iterations=5)
+    loop = make_agent_loop(bus=ch.bus, provider=provider, workspace=tmp_path, model="test-model", max_tool_iterations=5)
     loop.turn_policy_provider = ch.turn_policy
     try:
         result = await loop._process_message(first, pending_queue=pending)
@@ -265,7 +266,7 @@ async def test_all_turn_sources_suppress_text_without_extra_finalization(tmp_pat
     provider.estimate_prompt_tokens.return_value = (1000, "test")
     provider.aclose = AsyncMock()
     provider.chat_stream_with_retry = AsyncMock(return_value=LLMResponse(content=content))
-    loop = AgentLoop(bus=ch.bus, provider=provider, workspace=tmp_path, model="test-model")
+    loop = make_agent_loop(bus=ch.bus, provider=provider, workspace=tmp_path, model="test-model")
     loop.turn_policy_provider = ch.turn_policy
     try:
         result = await loop._process_message(InboundMessage(
@@ -311,7 +312,7 @@ async def test_real_websocket_observation_action_ack_and_self_echo(tmp_path):
         provider.chat_stream_with_retry = AsyncMock(return_value=LLMResponse(content=None, tool_calls=[
             ToolCallRequest(id="send", name="send_message", arguments={"content": "visible answer"}),
         ]))
-        loop = AgentLoop(bus=ch.bus, provider=provider, workspace=tmp_path, model="test-model")
+        loop = make_agent_loop(bus=ch.bus, provider=provider, workspace=tmp_path, model="test-model")
         loop.turn_policy_provider = ch.turn_policy
         try:
             batch = await asyncio.wait_for(ch.bus.consume_inbound(), 3)
@@ -427,17 +428,17 @@ async def test_registered_commands_bypass_window_but_other_slash_messages_are_ob
     provider.get_default_model.return_value = "test-model"
     provider.generation = GenerationSettings()
     provider.aclose = AsyncMock()
-    loop = AgentLoop(bus=ch.bus, provider=provider, workspace=tmp_path, model="test-model")
+    loop = make_agent_loop(bus=ch.bus, provider=provider, workspace=tmp_path, model="test-model")
     loop.turn_policy_provider = ch.turn_policy
     ch.command_predicate = loop.commands.is_dispatchable_command
     try:
         await ch._on_message(message(user=8, text="/help"))
         command = await asyncio.wait_for(ch.bus.consume_inbound(), 1)
         response = await loop._process_message(command)
-        assert response is not None and response.tool_action and response.content
+        assert response is not None and response.tool_action and message_text(response)
         ch._call_action = AsyncMock(return_value={"data": {"message_id": 88}})
         ch._ws = MagicMock()
-        await ch.send(response)
+        await ch.send_command_result(response)
         ch._call_action.assert_awaited_once()
         await ch._on_message(message(2, user=8, text="/ordinary-group-text"))
         assert ch.bus.inbound_size == 0

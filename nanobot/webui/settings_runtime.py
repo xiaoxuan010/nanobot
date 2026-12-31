@@ -13,8 +13,6 @@ from nanobot.config.loader import resolve_config_env_vars
 from nanobot.config.schema import Config
 from nanobot.webui.settings_contracts import WebUISettingsError
 
-# Only these leaves may be read or patched through this surface. Model/provider,
-# channel, and secret configuration keep their dedicated mutation contracts.
 RUNTIME_CONFIG_PATHS = (
     "agents.defaults.timezone",
     "agents.defaults.timezone_mode",
@@ -25,6 +23,7 @@ RUNTIME_CONFIG_PATHS = (
     "tools.subagent.allow_sync",
     "agents.defaults.max_tool_result_chars",
     "agents.defaults.provider_retry_mode",
+    "agents.defaults.langfuse_enabled",
     "agents.defaults.tool_hint_max_length",
     "agents.defaults.image_max_side",
     "agents.defaults.dream.enabled",
@@ -43,8 +42,6 @@ RUNTIME_CONFIG_PATHS = (
     "tools.exec.allow_patterns",
     "tools.exec.deny_patterns",
     "tools.file.enable",
-    "tools.my.enable",
-    "tools.my.allow_set",
     "tools.cli_apps.enable",
     "tools.cli_apps.install_timeout",
     "tools.cli_apps.run_timeout",
@@ -67,7 +64,6 @@ LIVE_RUNTIME_CONFIG_PATHS = frozenset({
 
 
 def _parent(config: Config, path: str) -> tuple[BaseModel, str]:
-    # Keep the existing WebUI editor on the canonical hard-runtime field.
     if path == "tools.exec.timeout":
         path = "tools.exec.max_runtime"
     parent: BaseModel = config
@@ -90,7 +86,6 @@ def runtime_config_payload(config: Config) -> dict[str, Any]:
 def update_runtime_config(
     config: Config, values: dict[str, Any], *, local_browser: bool,
 ) -> bool:
-    """Validate the complete patch before changing any persisted configuration."""
     unknown = values.keys() - set(RUNTIME_CONFIG_PATHS)
     if unknown:
         raise WebUISettingsError("Unknown runtime setting: " + sorted(unknown)[0])
@@ -114,8 +109,6 @@ def update_runtime_config(
             raise WebUISettingsError(f"{path}: {message}") from None
         setattr(parent, leaf, parsed)
     try:
-        # Dump aliases so legacy field names and timezone/model validators are
-        # handled by the same schema as a normal configuration-file load.
         validated = Config.model_validate(candidate.model_dump(by_alias=True), strict=True)
     except ValidationError as exc:
         errors = exc.errors(include_input=False, include_url=False)

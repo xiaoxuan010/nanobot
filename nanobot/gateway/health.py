@@ -9,6 +9,8 @@ from email.parser import BytesHeaderParser
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    import socket
+
     from nanobot.metrics import GatewayMetrics
 
 _MAX_CONNECTIONS = 64
@@ -22,6 +24,7 @@ async def start_health_server(
     *,
     health_payload: Callable[[], tuple[bool, dict[str, object]]],
     metrics: GatewayMetrics | None = None,
+    sock: socket.socket | None = None,
 ) -> asyncio.Server:
     """Bind the existing health contract and return its caller-owned server."""
     slots = asyncio.Semaphore(_MAX_CONNECTIONS)
@@ -60,4 +63,6 @@ async def start_health_server(
             finally:
                 writer.close()
 
+    if sock is not None:
+        return await asyncio.start_server(handle, sock=sock, limit=_MAX_REQUEST_HEAD_BYTES - 4)
     return await asyncio.start_server(handle, host, port, limit=_MAX_REQUEST_HEAD_BYTES - 4)
