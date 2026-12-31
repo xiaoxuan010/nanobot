@@ -273,6 +273,9 @@ def test_channel_feature_instances_use_generic_setup_snapshot() -> None:
             "token": ChannelFieldSpec(kind="secret"),
             "region": ChannelFieldSpec(kind="enum", choices=frozenset({"eu", "us"})),
             "topicIsolation": ChannelFieldSpec(kind="bool"),
+            "ackMessage": ChannelFieldSpec(kind="string", default="Processing..."),
+            "otherMessage": ChannelFieldSpec(kind="string", default="Other"),
+            "optionalSecret": ChannelFieldSpec(kind="secret"),
         },
         required=(SetupRequirement.field("token"),),
     )
@@ -311,6 +314,8 @@ def test_channel_feature_instances_use_generic_setup_snapshot() -> None:
                 "token": "secret",
                 "region": "eu",
                 "topicIsolation": False,
+                "ackMessage": "",
+                "optionalSecret": "",
             }
         ]
     }
@@ -332,6 +337,7 @@ def test_channel_feature_instances_use_generic_setup_snapshot() -> None:
             "config_values": {
                 "channels.feature_multi.region": "eu",
                 "channels.feature_multi.topicIsolation": "false",
+                "channels.feature_multi.ackMessage": "",
             },
             "configured_fields": [
                 "channels.feature_multi.token",

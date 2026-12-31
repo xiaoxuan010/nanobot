@@ -2165,6 +2165,30 @@ def test_optional_features_payload_reflects_saved_channel_config(monkeypatch):
     assert "discord-secret-token" not in json.dumps(payload)
 
 
+@pytest.mark.parametrize("explicit_empty", [False, True])
+def test_optional_features_payload_preserves_empty_qq_ack_message(monkeypatch, explicit_empty):
+    from nanobot.optional_features import optional_features_payload
+
+    qq = {"enabled": True, "appId": "demo-app", "secret": "demo-secret"}
+    if explicit_empty:
+        qq["ackMessage"] = ""
+    config = Config.model_validate({"channels": {"qq": qq}})
+    _stub_channel_packages(monkeypatch, "qq")
+    monkeypatch.setattr("nanobot.optional_features.optional_dependency_groups", lambda: {})
+
+    payload = optional_features_payload(config=config)
+    feature = payload["features"][0]
+    key = "channels.qq.ackMessage"
+    assert feature["configured"] is True
+    if explicit_empty:
+        assert feature["config_values"][key] == ""
+    else:
+        assert key not in feature["config_values"]
+    assert key not in feature["configured_fields"]
+    assert "channels.qq.secret" not in feature["config_values"]
+    assert "demo-secret" not in json.dumps(payload)
+
+
 def test_optional_features_payload_marks_enabled_channel_missing_credentials(monkeypatch):
     from nanobot.optional_features import optional_features_payload
 

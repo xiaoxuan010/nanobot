@@ -1971,6 +1971,51 @@ async def test_channel_configure_route_preserves_existing_channel_values(
 
 
 @pytest.mark.asyncio
+async def test_channel_configure_route_retains_disabled_qq_acknowledgement(
+    bus: MagicMock,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from nanobot.config import loader
+    from nanobot.config.schema import Config
+
+    config_path = tmp_path / "config.json"
+    config = Config.model_validate({
+        "channels": {
+            "qq": {
+                "enabled": True,
+                "appId": "demo-app",
+                "secret": "demo-secret",
+                "ackMessage": "",
+                "groupAgent": {"batchSeconds": 120},
+            }
+        }
+    })
+    loader.save_config(config, config_path)
+    monkeypatch.setattr(loader, "_current_config_path", config_path)
+
+    channel = _ch(bus, session_manager=_seed_session(tmp_path), port=_free_port())
+    response = await _webui_mutate(
+        channel,
+        "settings.channel.configure",
+        {"name": "qq", "values": {"channels.qq.groupAgent.batchSeconds": "60"}},
+    )
+
+    assert response.status_code == 200
+    body = response.result
+    qq = next(
+        feature for feature in body["nanobot_features"]["features"]
+        if feature["name"] == "qq"
+    )
+    assert qq["config_values"]["channels.qq.ackMessage"] == ""
+    assert qq["config_values"]["channels.qq.groupAgent.batchSeconds"] == "60"
+    assert "demo-secret" not in json.dumps(body)
+    data = json.loads(config_path.read_text(encoding="utf-8"))
+    assert data["channels"]["qq"]["ackMessage"] == ""
+    assert data["channels"]["qq"]["groupAgent"]["batchSeconds"] == 60
+
+
+@pytest.mark.asyncio
 async def test_channel_configure_route_saves_matrix_device_id_without_replacing_token(
     bus: MagicMock,
     tmp_path: Path,

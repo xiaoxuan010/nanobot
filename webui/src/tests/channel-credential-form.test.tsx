@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   CredentialForm,
   channelValuesForSubmit,
+  channelValuesForSave,
   defaultChannelFieldValues,
 } from "@/components/settings/channels/CredentialForm";
 import { channelSetup } from "@/components/settings/channels/ChannelIdentity";
@@ -26,6 +27,23 @@ const fields: ChannelConfigField[] = [
 ];
 
 describe("CredentialForm", () => {
+  it("preserves disabled QQ acknowledgement when saving other fields", () => {
+    const ack = "channels.qq.ackMessage";
+    const batch = "channels.qq.groupAgent.batchSeconds";
+    const qqFields: ChannelConfigField[] = [
+      { key: ack, label: "Acknowledgement", defaultValue: "Processing..." },
+      { key: batch, label: "Batch seconds", defaultValue: "120" },
+    ];
+    const values = defaultChannelFieldValues(qqFields, { [ack]: "", [batch]: "120" });
+    expect(values[ack]).toBe("");
+    const edited = { ...values, [batch]: "60" };
+    expect(channelValuesForSubmit(qqFields, edited, new Set([batch])))
+      .toEqual({ [batch]: "60" });
+    expect(channelValuesForSave(qqFields, edited))
+      .toEqual({ [ack]: "", [batch]: "60" });
+    expect(defaultChannelFieldValues(qqFields)[ack]).toBe("Processing...");
+  });
+
   it("preserves inherited notices and lets an explicit override return to the default", () => {
     const key = "channels.qq.showCompactionNotices";
     const setup = channelSetup({

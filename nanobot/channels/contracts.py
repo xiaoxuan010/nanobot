@@ -616,11 +616,11 @@ def _channel_feature_instance(
         if not field_spec.writable:
             continue
         value = channel_field_value(config, field_name)
-        if not channel_value_present(value):
-            continue
         key = f"channels.{channel_name}.{field_name}"
-        configured_fields.append(key)
-        if field_spec.kind != "secret":
+        if channel_value_present(value):
+            configured_fields.append(key)
+        # Explicit empties must not be replaced by form defaults on save.
+        if value is not None and field_spec.kind != "secret":
             config_values[key] = stringify_channel_value(value)
 
     return {

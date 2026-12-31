@@ -374,13 +374,13 @@ def _channel_config_snapshot(
     configured_fields: list[str] = []
     for field in spec.snapshot_fields:
         value = channel_field_value(section, field)
-        if not channel_value_present(value):
-            continue
         key = f"channels.{name}.{field}"
-        configured_fields.append(key)
-        if field in spec.secrets:
-            continue
-        values[key] = stringify_channel_value(value)
+        if channel_value_present(value):
+            configured_fields.append(key)
+        # Empty non-secret values may explicitly disable a nonempty default.
+        # Keep display/save values separate from credential readiness.
+        if value is not None and field not in spec.secrets:
+            values[key] = stringify_channel_value(value)
     return values, configured_fields
 
 
