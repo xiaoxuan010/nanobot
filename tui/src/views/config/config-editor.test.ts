@@ -1528,6 +1528,15 @@ describe("runtime-fields", () => {
     expect(parseRuntimeFieldInput(port, "70000").ok).toBe(false)
     expect(parseRuntimeFieldInput(port, "abc").ok).toBe(false)
 
+    const side = RUNTIME_FIELDS.find((f) => f.path === "agents.defaults.image_max_side")!
+    expect(parseRuntimeFieldInput(side, "1600")).toEqual({ ok: true, value: 1600 })
+    expect(parseRuntimeFieldInput(side, "0").ok).toBe(false)
+    const preset = RUNTIME_FIELDS.find((f) => f.path === "agents.defaults.subagent_model_preset")!
+    expect(parseRuntimeFieldInput(preset, "   ")).toEqual({ ok: true, value: null })
+    expect(parseRuntimeFieldInput(preset, "child")).toEqual({ ok: true, value: "child" })
+    const sync = RUNTIME_FIELDS.find((f) => f.path === "tools.subagent.allow_sync")!
+    expect(sync.kind).toBe("boolean")
+
     const proxy = RUNTIME_FIELDS.find((f) => f.path === "network.proxy")!
     expect(parseRuntimeFieldInput(proxy, "   ")).toEqual({ ok: true, value: null })
     expect(parseRuntimeFieldInput(proxy, "http://127.0.0.1:7890")).toEqual({

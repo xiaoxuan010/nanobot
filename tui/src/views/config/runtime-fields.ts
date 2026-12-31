@@ -231,6 +231,28 @@ export const RUNTIME_FIELDS: readonly RuntimeFieldSpec[] = [
   },
   {
     group: "execution",
+    path: "agents.defaults.subagent_model_preset",
+    label: "Default subagent model preset",
+    description: "Name of an existing model preset. Leave empty to inherit the parent model.",
+    kind: "nullable",
+  },
+  {
+    group: "execution",
+    path: "tools.subagent.allow_sync",
+    label: "Allow synchronous subagents",
+    description: "Allow the agent to wait synchronously for subagents. Disable to require background execution.",
+    kind: "boolean",
+  },
+  {
+    group: "execution",
+    path: "agents.defaults.image_max_side",
+    label: "Maximum image side (pixels)",
+    description: "Longest permitted side for image inputs before resizing.",
+    kind: "number",
+    min: 1,
+  },
+  {
+    group: "execution",
     path: "agents.defaults.max_tool_result_chars",
     label: "Max tool result chars",
     description: "Maximum characters retained from a single tool result.",
