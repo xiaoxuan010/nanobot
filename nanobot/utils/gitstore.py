@@ -554,7 +554,7 @@ class GitStore:
                     if content is not None:
                         dest = self._workspace / filepath
                         dest.parent.mkdir(parents=True, exist_ok=True)
-                        dest.write_text(content, encoding="utf-8")
+                        dest.write_text(content, encoding="utf-8", newline="")
                         restored.append(filepath)
                 for filepath in current_pages - target_pages.keys():
                     self._directory_path(filepath).unlink()

@@ -129,8 +129,8 @@ def test_ci_windows_jobs_and_sharding():
 def test_ci_webui_lanes_coverage_and_tia_contracts():
     jobs = workflow("ci.yml")["jobs"]
 
-    lanes = {"webui_checks", "webui_unit", "webui_browser"}
-    assert any(step.get("run") == "bun run build" for step in jobs["webui_checks"]["steps"])
+    lanes = {"webui_checks", "webui_build", "webui_unit", "webui_browser"}
+    assert any(step.get("run") == "bun run build" for step in jobs["webui_build"]["steps"])
     assert lanes <= set(jobs["required"]["needs"])
     for name in lanes:
         assert jobs[name]["needs"] == "changes"

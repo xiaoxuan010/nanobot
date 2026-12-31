@@ -45,6 +45,23 @@ def _make_link(link, target):
         pytest.skip(reason)
 
 
+def test_revert_preserves_existing_crlf_bytes(tmp_path):
+    git = GitStore(tmp_path, tracked_files=["MEMORY.md"])
+    assert git.init()
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "config", "core.autocrlf", "false"],
+        check=True,
+    )
+    memory = tmp_path / "MEMORY.md"
+    original = b"old memory\r\nsecond line\r\n"
+    memory.write_bytes(original)
+    assert git.auto_commit("dream: original")
+    memory.write_bytes(b"replacement\n")
+    changed = git.auto_commit("dream: replacement")
+    assert changed
+    assert git.revert(changed)
+    assert memory.read_bytes() == original
+
 class TestSummarizeWorkingTree:
 
     def test_summarize_working_tree_and_commit_id_encoding(self, tmp_path):
