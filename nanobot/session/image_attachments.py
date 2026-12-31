@@ -32,7 +32,7 @@ def _media_index(block: dict[str, object]) -> int | None:
     return index if isinstance(index, int) else None
 
 
-def persist_user_image_blocks(content: Sequence[object], *, store_images: bool = True) -> list[object]:
+def persist_user_image_blocks(content: Sequence[object], *, store_images: bool = True, media: Sequence[str] = ()) -> list[object]:
     stored: list[object] = []
     for value in content:
         block = cast(dict[str, object], value) if isinstance(value, dict) else {}
@@ -51,9 +51,13 @@ def persist_user_image_blocks(content: Sequence[object], *, store_images: bool =
             atomic_write_text(path, url)
         ref: ImageAttachment = {"type": IMAGE_ATTACHMENT_TYPE, "id": image_id}
         meta = block.get("_meta")
+        index = _media_index(block)
         if isinstance(meta, dict) and isinstance(source := cast(dict[str, object], meta).get("path"), str):
-            ref["path"] = source
-        if (index := _media_index(block)) is not None:
+            # Inline group images may not have a corresponding entry in message.media.
+            # Ordinary attachments already have this path in media; avoid duplicating it.
+            if index is None or not 0 <= index < len(media) or media[index] != source:
+                ref["path"] = source
+        if index is not None:
             ref["_meta"] = {"media_index": index}
         stored.append(ref)
     return stored

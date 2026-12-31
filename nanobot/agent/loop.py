@@ -2323,7 +2323,7 @@ class AgentLoop:
         ) if media_paths else msg.content
         if isinstance(user_content, list):
             user_content = await shield_and_drain(asyncio.to_thread(
-                persist_user_image_blocks, user_content, store_images=session.policy.persist,
+                persist_user_image_blocks, user_content, store_images=session.policy.persist, media=media_paths,
             ))
         content, runtime_context_meta = append_runtime_context(user_content, runtime_context_blocks or ())
         if runtime_context_meta is not None:

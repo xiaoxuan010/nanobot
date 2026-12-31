@@ -130,6 +130,7 @@ def append_turn_rows(
             entry["content"] = persist_user_image_blocks(
                 cast(list[object], content),
                 store_images=store_images and session.policy.persist,
+                media=cast(list[str], entry.get("media") or []),
             )
         entry.setdefault("timestamp", current_time().isoformat())
         session.messages.append(entry)
