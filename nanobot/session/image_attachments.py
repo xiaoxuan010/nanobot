@@ -63,7 +63,10 @@ def persist_user_image_blocks(content: Sequence[object], *, store_images: bool =
     return stored
 
 
-def replay_user_image_blocks(content: Sequence[object], media: Sequence[str] = ()) -> list[object]:
+def replay_user_image_blocks(
+    content: Sequence[object], media: Sequence[str] = (), *,
+    image_cache: dict[str, str] | None = None,
+) -> list[object]:
     replay: list[object] = []
     position = 0
     for value in content:
@@ -76,7 +79,12 @@ def replay_user_image_blocks(content: Sequence[object], media: Sequence[str] = (
             index = position
         position += 1
         if block.get("type") == IMAGE_ATTACHMENT_TYPE:
-            url = _load_image(block.get("id"))
+            image_id = block.get("id")
+            url = image_cache.get(image_id) if image_cache is not None and isinstance(image_id, str) else None
+            if url is None:
+                url = _load_image(image_id)
+                if url is not None and image_cache is not None and isinstance(image_id, str):
+                    image_cache[image_id] = url
             if url is None:
                 replay.append({"type": "text", "text": IMAGE_UNAVAILABLE})
                 continue

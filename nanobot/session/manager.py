@@ -401,12 +401,16 @@ class Session:
                 del positions[:len(out) - len(kept)]
             out = kept
         if view == "model":
+            # Session attachments are content-addressed. Reuse immutable base64
+            # strings within this replay rather than reloading each occurrence.
+            image_cache: dict[str, str] = {}
             for entry in out:
                 content = entry["content"]
                 if entry["role"] == "user" and isinstance(content, list):
                     media = entry.pop("media", None)
                     entry["content"] = replay_user_image_blocks(
                         cast(list[object], content), cast(list[str], media) if isinstance(media, list) else (),
+                        image_cache=image_cache,
                     )
         return out
 

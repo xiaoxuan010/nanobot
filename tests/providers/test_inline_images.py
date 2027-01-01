@@ -512,3 +512,36 @@ def test_factory_resolves_independent_capabilities_and_refresh_signature():
     signature = provider_signature(config)
     config.model_presets["text"].supports_images = True
     assert provider_signature(config) != signature
+
+
+def test_large_image_copies_release_decoded_pixels_before_opening_next(image_blocks, monkeypatch):
+    from nanobot.providers import images
+
+    # A repeated uncompressed RGBA image exceeds the existing per-image budget.
+    block = deepcopy(image_blocks[3])
+    assert len(block["image_url"]["url"]) > images.INLINE_IMAGE_BYTE_BUDGET
+    source = {"messages": _messages([deepcopy(block) for _ in range(3)])}
+    original = deepcopy(source)
+    transposed = images.ImageOps.exif_transpose
+    close = Image.Image.close
+    allocated = []
+    closed = set()
+
+    def track(image, *args, **kwargs):
+        assert all(id(previous) in closed for previous in allocated)
+        new_image = transposed(image, *args, **kwargs)
+        allocated.append(new_image)
+        return new_image
+
+    def track_close(image):
+        closed.add(id(image))
+        return close(image)
+
+    monkeypatch.setattr(images.ImageOps, "exif_transpose", track)
+    monkeypatch.setattr(Image.Image, "close", track_close)
+    result = images._prepare_copies(source, 3 * len(block["image_url"]["url"]))
+    assert source == original
+    assert len(allocated) == 3
+    assert all(id(image) in closed for image in allocated)
+    urls = [part["image_url"]["url"] for part in result["messages"][0]["content"] if part["type"] == "image_url"]
+    assert len(urls) == 3 and urls[0] == urls[1] == urls[2]

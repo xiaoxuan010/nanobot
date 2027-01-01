@@ -50,3 +50,27 @@ def test_backfill_missing_tool_results_matches_each_reuse_of_a_call_id() -> None
     result = ContextGovernor.backfill_missing_tool_results(messages)
 
     assert [m["content"] for m in result] == ["", BACKFILL_CONTENT, "", "ok", "", BACKFILL_CONTENT]
+
+
+def test_archive_digest_preserves_canonical_json_with_images() -> None:
+    import hashlib
+    import json
+    from types import SimpleNamespace
+
+    from nanobot.agent.context_governance import MeasuredArchivePrefix
+
+    provider = SimpleNamespace()
+    runtime = SimpleNamespace(model_preset="fixture", snapshot_signature=("中文", 123))
+    messages = [
+        {"role": "system", "content": "中文\n\"quotes\""},
+        {"role": "user", "_meta": {"input_id": "ignored"}, "content": [
+            {"type": "text", "text": "picture"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64," + "A" * 1024}},
+        ]},
+    ]
+    tools = [{"name": "fixture", "description": "例子"}]
+    prefix = MeasuredArchivePrefix(provider, "fixture", messages, tools, 123)
+    request = (type(provider).__qualname__, "fixture", runtime.model_preset, runtime.snapshot_signature,
+               tools, [{k: v for k, v in m.items() if k != "_meta"} for m in messages])
+    expected = hashlib.sha256(json.dumps(request, sort_keys=True, default=str).encode()).hexdigest()
+    assert prefix.digest(runtime) == expected

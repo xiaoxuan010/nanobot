@@ -200,46 +200,53 @@ def _prepare_images(body: dict[str, Any], max_side: int) -> dict[str, Any]:
 def _prepare_copies(body: dict[str, Any], total_bytes: int) -> dict[str, Any]:
     prepared = deepcopy(body)
     blocks = list(_inline_images(prepared))
-    copies: list[_ImageCopy] = []
-    try:
-        for block in blocks:
-            if len(block.url) <= INLINE_IMAGE_BYTE_BUDGET:
-                continue
-            try:
-                raw = base64.b64decode(block.url.split(";base64,", 1)[1], validate=True)
-                with Image.open(io.BytesIO(raw)) as original:
-                    if getattr(original, "is_animated", False) is True:
-                        continue
-                    original.load()
-                    format = "PNG" if (
-                        original.format == "PNG" or "A" in original.getbands()
-                        or "transparency" in original.info
-                    ) else "JPEG"
-                    source = ImageOps.exif_transpose(original)
-                    if format == "JPEG" and source.mode != "RGB":
-                        source = source.convert("RGB")
-                    copies.append(_ImageCopy(block, source, format, sha256(raw).digest(), len(raw), len(raw), source.size))
-            except (ValueError, OSError, Image.DecompressionBombError) as exc:
-                logger.info("Inline image preparation skipped: type={}", type(exc).__name__)
-
-        # Compress each image independently so later images cannot change earlier payloads.
-        for image in copies:
+    image_stats: list[dict[str, Any]] = []
+    for block in blocks:
+        if len(block.url) <= INLINE_IMAGE_BYTE_BUDGET:
+            continue
+        source: Image.Image | None = None
+        try:
+            raw = base64.b64decode(block.url.split(";base64,", 1)[1], validate=True)
+            with Image.open(io.BytesIO(raw)) as original:
+                if getattr(original, "is_animated", False) is True:
+                    continue
+                original.load()
+                format = "PNG" if (
+                    original.format == "PNG" or "A" in original.getbands()
+                    or "transparency" in original.info
+                ) else "JPEG"
+                source = ImageOps.exif_transpose(original)
+                if format == "JPEG" and source.mode != "RGB":
+                    converted = source.convert("RGB")
+                    source.close()
+                    source = converted
+        except (ValueError, OSError, Image.DecompressionBombError) as exc:
+            if source is not None:
+                source.close()
+            logger.info("Inline image preparation skipped: type={}", type(exc).__name__)
+            continue
+        try:
+            image = _ImageCopy(block, source, format, sha256(raw).digest(), len(raw), len(raw), source.size)
+            # Each image is independent, so finish encoding and release its
+            # decoded pixels before opening the next one.
             for quality, scale in ((85, 1.0), (75, 1.0), (65, 1.0), (65, 0.85), (65, 0.75)):
                 image.encode(quality, scale)
                 if len(image.target.url) <= INLINE_IMAGE_BYTE_BUDGET:
                     break
-        sent_bytes = sum(len(image.url) for image in blocks)
-        logger.info(
-            "Inline images prepared: count={} encoded_bytes_before={} "
-            "encoded_bytes_after={} budget={} budget_met={} images={}",
-            len(blocks), total_bytes, sent_bytes, INLINE_IMAGE_BYTE_BUDGET,
-            all(len(image.url) <= INLINE_IMAGE_BYTE_BUDGET for image in blocks),
-            [{
-                "before_size": image.source.size, "after_size": image.sent_size,
-                "before_bytes": image.original_bytes, "after_bytes": image.sent_bytes,
-            } for image in copies[:16]],
-        )
-        return prepared
-    finally:
-        for image in copies:
-            image.source.close()
+            if len(image_stats) < 16:
+                image_stats.append({
+                    "before_size": source.size, "after_size": image.sent_size,
+                    "before_bytes": image.original_bytes, "after_bytes": image.sent_bytes,
+                })
+        finally:
+            source.close()
+
+    sent_bytes = sum(len(image.url) for image in blocks)
+    logger.info(
+        "Inline images prepared: count={} encoded_bytes_before={} "
+        "encoded_bytes_after={} budget={} budget_met={} images={}",
+        len(blocks), total_bytes, sent_bytes, INLINE_IMAGE_BYTE_BUDGET,
+        all(len(image.url) <= INLINE_IMAGE_BYTE_BUDGET for image in blocks),
+        image_stats,
+    )
+    return prepared

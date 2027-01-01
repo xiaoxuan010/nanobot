@@ -937,3 +937,30 @@ def test_reloaded_history_reuses_inline_image_reference(tmp_path, path, referenc
 
     restored = SessionManager(tmp_path).get_or_create("napcat:group:100")
     assert restored.get_history()[0]["content"] == content + "\n[image: /media/second.png]"
+
+
+def test_repeated_content_addressed_images_share_one_replay_allocation(monkeypatch):
+    from nanobot.session import image_attachments
+
+    image_id = "a" * 64
+    data_url = "data:image/png;base64," + "A" * 1024
+    loaded = []
+
+    def load(image):
+        loaded.append(image)
+        return data_url.encode().decode()
+
+    monkeypatch.setattr(image_attachments, "_load_image", load)
+    session = Session(key="qq:group:fixture", messages=[
+        {"role": "user", "content": [{"type": "image_attachment", "id": image_id, "path": "first.png"}]},
+        {"role": "user", "content": [{"type": "image_attachment", "id": image_id, "path": "second.png"}]},
+    ])
+    first, second = session.get_history()
+    a, b = first["content"][-1], second["content"][-1]
+    assert a["image_url"]["url"] is b["image_url"]["url"]
+    assert a["image_url"]["url"] == data_url
+    assert a["_meta"]["path"] == "first.png"
+    assert b["_meta"]["path"] == "second.png"
+    assert loaded == [image_id]
+    assert session.get_history() == [first, second]
+    assert loaded == [image_id, image_id]

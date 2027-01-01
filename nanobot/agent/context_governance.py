@@ -85,7 +85,12 @@ class MeasuredArchivePrefix:
             type(self.provider).__qualname__, self.model, runtime.model_preset, runtime.snapshot_signature,
             self.tools, [{k: v for k, v in m.items() if k != "_meta"} for m in self.messages],
         )
-        return hashlib.sha256(json.dumps(request, sort_keys=True, default=str).encode()).hexdigest()
+        digest = hashlib.sha256()
+        # Keep the exact existing canonical JSON bytes, but never materialize the
+        # whole transcript as both a giant JSON string and an encoded byte buffer.
+        for chunk in json.JSONEncoder(sort_keys=True, default=str).iterencode(request):
+            digest.update(chunk.encode())
+        return digest.hexdigest()
 
 
 @dataclass(frozen=True, slots=True)
