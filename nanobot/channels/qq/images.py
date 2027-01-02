@@ -5,9 +5,8 @@ import base64
 import re
 import sqlite3
 import time
-import zlib
 from contextlib import closing
-from hashlib import sha256
+from hashlib import file_digest, sha256
 from pathlib import Path
 from uuid import uuid4
 
@@ -18,6 +17,7 @@ _REF = re.compile(r"qqimg:([0-9a-f]{32}):(i[1-9][0-9]{0,18})\Z")
 _ALIAS = re.compile(r"i[1-9][0-9]{0,18}\Z")
 _DATABASES: dict[str, Path] = {}
 RESTORE_GRACE = 86400
+_GC_BATCH = 128
 
 
 def is_ref(value: object) -> bool:
@@ -45,11 +45,81 @@ class QQImages:
             ordinal INTEGER PRIMARY KEY AUTOINCREMENT,
             app_id TEXT NOT NULL, scope TEXT NOT NULL, message_id TEXT NOT NULL,
             attachment INTEGER NOT NULL, url TEXT NOT NULL, received REAL NOT NULL,
-            touched REAL NOT NULL DEFAULT 0, digest TEXT, mime TEXT,
+            touched REAL NOT NULL DEFAULT 0, digest TEXT, mime TEXT, cached INTEGER NOT NULL DEFAULT 0,
             UNIQUE(app_id,scope,message_id,attachment)
         )""")
         conn.commit()
+        self._ensure_index(conn)
         return conn
+
+    def _ensure_index(self, db: sqlite3.Connection) -> None:
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='qq_image_refs'").fetchone():
+            return
+        # First deployment has no QQ image references in old records; install
+        # triggers before allocating the first ID. Never scan old transcripts.
+        # If upgrading an already populated experimental database, fail closed.
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='qq_image_refs'").fetchone():
+                return
+            columns = {row[1] for row in db.execute("PRAGMA table_info(qq_images)")}
+            if "cached" not in columns:
+                db.execute("ALTER TABLE qq_images ADD COLUMN cached INTEGER NOT NULL DEFAULT 0")
+                db.execute("UPDATE qq_images SET cached=1 WHERE digest IS NOT NULL")
+            ready = not db.execute("SELECT 1 FROM qq_images LIMIT 1").fetchone()
+            db.execute("CREATE TABLE qq_image_index_state (ready INTEGER NOT NULL)")
+            db.execute("INSERT INTO qq_image_index_state VALUES(?)", (int(ready),))
+            db.execute("""CREATE TABLE qq_image_refs (
+                ref TEXT NOT NULL, source TEXT NOT NULL, session_key TEXT NOT NULL,
+                position INTEGER NOT NULL, kind TEXT NOT NULL,
+                PRIMARY KEY(ref,source,session_key,position,kind)
+            )""")
+            db.execute("CREATE INDEX qq_image_refs_source ON qq_image_refs(source,session_key,position,kind)")
+            db.execute("CREATE INDEX qq_images_digest ON qq_images(digest)")
+            db.execute("CREATE INDEX qq_images_retention ON qq_images(received,touched) WHERE cached=1")
+            prefix = "qqimg:" + self.namespace + ":"
+            if not re.fullmatch(r"[0-9a-f]{32}", self.namespace):
+                raise ValueError("Invalid QQ image namespace")
+            for table, column, key, pos, kind in (
+                ("messages", "record", "session_key", "position", "''"),
+                ("pending_inputs", "record", "session_key", "position", "kind"),
+                ("checkpoints", "record", "session_key", "-1", "''"),
+                ("sessions", "metadata", "key", "-1", "''"),
+            ):
+                old_pos = f"OLD.{pos}" if pos == "position" else pos
+                new_pos = f"NEW.{pos}" if pos == "position" else pos
+                old_kind = f"OLD.{kind}" if kind == "kind" else kind
+                new_kind = f"NEW.{kind}" if kind == "kind" else kind
+                delete = f"""DELETE FROM qq_image_refs WHERE source='{table}'
+                    AND session_key=OLD.{key} AND position={old_pos} AND kind={old_kind};"""
+                # Index only the new or changed row. JSON atom matching handles
+                # nested private records; embedded references pin conservatively.
+                index = f"""INSERT OR IGNORE INTO qq_image_refs
+                    SELECT CASE WHEN atom GLOB '{prefix}i[1-9]*' AND
+                        substr(atom,{len(prefix) + 2}) NOT GLOB '*[^0-9]*'
+                        THEN atom ELSE '*' END,
+                        '{table}',NEW.{key},{new_pos},{new_kind}
+                    FROM json_tree(CASE WHEN typeof(NEW.{column})='text' AND instr(NEW.{column},'{prefix}')>0
+                        AND json_valid(NEW.{column}) THEN NEW.{column} ELSE 'null' END)
+                    WHERE type='text' AND instr(atom,'{prefix}')>0
+                      AND typeof(NEW.{column})='text';
+                    INSERT OR IGNORE INTO qq_image_refs
+                    SELECT '*','{table}',NEW.{key},{new_pos},{new_kind}
+                    WHERE typeof(NEW.{column})='text' AND instr(NEW.{column},'{prefix}')>0
+                      AND NOT json_valid(NEW.{column});"""
+                # Compression updates records in place. Preserve their existing
+                # references. An unindexed inserted BLOB cannot be inspected
+                # here, so disable collection rather than risk a false deletion.
+                db.execute(f"""CREATE TRIGGER qq_ref_{table}_insert
+                    AFTER INSERT ON {table} BEGIN
+                    UPDATE qq_image_index_state SET ready=0 WHERE typeof(NEW.{column})='blob';
+                    {index}
+                    END""")
+                db.execute(f"""CREATE TRIGGER qq_ref_{table}_update
+                    AFTER UPDATE OF {column} ON {table}
+                    WHEN typeof(NEW.{column})='text' BEGIN {delete} {index} END""")
+                db.execute(f"""CREATE TRIGGER qq_ref_{table}_delete
+                    AFTER DELETE ON {table} BEGIN {delete} END""")
 
     def allocate(self, scope: str, message_id: str, attachment: int, url: str, received: float) -> str:
         with closing(self.connect()) as db, db:
@@ -81,19 +151,26 @@ class QQImages:
         digest = sha256(raw).hexdigest()
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            if db.execute("SELECT 1 FROM qq_images WHERE ordinal=? AND app_id=? AND scope=?",
-                          (self._ordinal(alias), self.app_id, scope)).fetchone() is None:
+            row = db.execute("SELECT digest FROM qq_images WHERE ordinal=? AND app_id=? AND scope=?",
+                             (self._ordinal(alias), self.app_id, scope)).fetchone()
+            if row is None:
                 raise ValueError("Unknown image ID in this group")
+            if row[0] is not None and row[0] != digest:
+                raise ValueError("Image source no longer matches the original attachment")
             self.blobs.mkdir(mode=0o700, exist_ok=True)
             path = self.blobs / digest
-            if not path.is_file():
+            valid_blob = False
+            if path.is_file():
+                with path.open("rb") as existing:
+                    valid_blob = file_digest(existing, "sha256").hexdigest() == digest
+            if not valid_blob:
                 tmp = self.blobs / f".{uuid4().hex}.tmp"
                 try:
                     tmp.write_bytes(raw)
                     tmp.replace(path)
                 finally:
                     tmp.unlink(missing_ok=True)
-            db.execute("UPDATE qq_images SET digest=?,mime=?,touched=? WHERE ordinal=?",
+            db.execute("UPDATE qq_images SET digest=?,mime=?,touched=?,cached=1 WHERE ordinal=?",
                        (digest, mime, time.time(), self._ordinal(alias)))
 
     def read(self, scope: str, alias: str) -> tuple[bytes, str] | None:
@@ -105,36 +182,39 @@ class QQImages:
         now = time.time() if now is None else now
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            candidates = db.execute("""SELECT ordinal,digest FROM qq_images
-                WHERE digest IS NOT NULL AND received<? AND touched<?""",
-                (now - max(0, days) * 86400, now - RESTORE_GRACE)).fetchall()
-            if not candidates:
+            ready = db.execute("SELECT ready FROM qq_image_index_state").fetchone()
+            if not ready or not ready[0] or db.execute(
+                "SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name GLOB 'qq_ref_*'",
+            ).fetchone()[0] != 12:
                 return 0
-            protected: set[str] = set()
-            pattern = re.compile(r"qqimg:" + re.escape(self.namespace) + r":i[1-9][0-9]*")
-            for query in (
-                "SELECT m.record FROM messages m JOIN sessions s ON m.session_key=s.key WHERE m.position>=s.last_archived",
-                "SELECT record FROM checkpoints", "SELECT record FROM pending_inputs",
-                "SELECT metadata FROM sessions",
-            ):
-                for (record,) in db.execute(query):
-                    text = zlib.decompress(record).decode() if isinstance(record, bytes) else str(record)
-                    protected.update(pattern.findall(text))
+            active = "(r.source!='messages' OR s.key IS NULL OR r.position>=s.last_archived)"
+            if db.execute(f"""SELECT 1 FROM qq_image_refs r LEFT JOIN sessions s ON s.key=r.session_key
+                WHERE r.ref='*' AND {active} LIMIT 1""").fetchone():
+                return 0
+            # Only bounded candidate digests and index lookups while holding
+            # the writer lock. Insert/update triggers protect pending and live
+            # canonical refs atomically with their own SQLite transactions.
+            cutoff = now - max(0, days) * 86400
+            touched = now - RESTORE_GRACE
+            prefix = f"qqimg:{self.namespace}:i"
+            candidates = db.execute(f"""SELECT DISTINCT q.digest FROM qq_images q
+                WHERE q.cached=1 AND q.received<? AND q.touched<? AND q.digest IS NOT NULL
+                AND NOT EXISTS (SELECT 1 FROM qq_images peer WHERE peer.digest=q.digest
+                    AND (peer.received>=? OR peer.touched>=?))
+                AND NOT EXISTS (
+                    SELECT 1 FROM qq_images peer
+                    JOIN qq_image_refs r ON r.ref=? || peer.ordinal
+                    LEFT JOIN sessions s ON s.key=r.session_key
+                    WHERE peer.digest=q.digest AND {active}
+                ) LIMIT ?""", (cutoff, touched, cutoff, touched, prefix, _GC_BATCH)).fetchall()
             deleted = 0
-            eligible = {ordinal for ordinal, _ in candidates
-                        if f"qqimg:{self.namespace}:i{ordinal}" not in protected}
-            for digest in {digest for _, digest in candidates}:
+            for (digest,) in candidates:
                 if not re.fullmatch(r"[0-9a-f]{64}", digest):
                     continue
-                references = {ordinal for (ordinal,) in db.execute(
-                    "SELECT ordinal FROM qq_images WHERE digest=?", (digest,),
-                )}
-                # Keep every alias resolvable as long as another attachment
-                # protects the shared binary. Never decrement a live reference.
-                if not references <= eligible:
-                    continue
                 (self.blobs / digest).unlink(missing_ok=True)
-                db.execute("UPDATE qq_images SET digest=NULL,mime=NULL WHERE digest=?", (digest,))
+                # Retain known content identity forever; a restored source
+                # must have the original hash, not merely a valid MIME type.
+                db.execute("UPDATE qq_images SET cached=0 WHERE digest=?", (digest,))
                 deleted += 1
             return deleted
 
@@ -153,12 +233,17 @@ def read_ref(ref: str, *, touch: bool = False) -> tuple[bytes, str] | None:
             row = db.execute("SELECT digest,mime FROM qq_images WHERE ordinal=?", (int(match[2][1:]),)).fetchone()
             if not row or not row[0] or not re.fullmatch(r"[0-9a-f]{64}", row[0]):
                 return None
-            raw = (db_path.parent / "qq-image-blobs" / row[0]).read_bytes()
-            if sha256(raw).hexdigest() != row[0] or detect_image_mime(raw) != row[1]:
+            path = db_path.parent / "qq-image-blobs" / row[0]
+            if not path.is_file():
                 return None
             if touch:
-                db.execute("UPDATE qq_images SET touched=? WHERE ordinal=?", (time.time(), int(match[2][1:])))
-            return raw, str(row[1])
+                db.execute("UPDATE qq_images SET touched=?,cached=1 WHERE ordinal=?", (time.time(), int(match[2][1:])))
+        # Commit the restoration grace before disk I/O, so reading a large
+        # attachment does not hold the SQLite write lock.
+        raw = path.read_bytes()
+        if sha256(raw).hexdigest() != row[0] or detect_image_mime(raw) != row[1]:
+            return None
+        return raw, str(row[1])
     except (OSError, sqlite3.Error, OverflowError):
         return None
 

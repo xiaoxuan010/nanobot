@@ -180,3 +180,110 @@ def test_shared_blob_is_not_removed_or_alias_forgotten_while_peer_is_active(tmp_
     manager.save(session)
     assert store.collect(7, now=time.time() + 9 * 86400) == 1
     assert store.source("group", display_ref(first)) == "https://cdn.example/a"
+
+def test_gc_indexes_cross_session_pending_checkpoint_and_compressed_rows(tmp_path):
+    import sqlite3
+    import zlib
+
+    manager = SessionManager(tmp_path / "workspace", sessions_root=tmp_path / "sessions")
+    # These historical rows predate the first QQ image and must not be scanned
+    # or backfilled when the index is first installed.
+    other = manager.get_or_create("subagent:old")
+    other.add_message("user", "legacy body")
+    manager.save(other)
+    store = QQImages(manager.sessions_dir / "sessions.sqlite3", "app")
+    ref = store.allocate("group", "raw", 0, "https://cdn.example/a", 1)
+    store.store("group", display_ref(ref), PNG)
+    other.add_message("user", "active", media=[ref])
+    manager.save(other)
+    now = time.time() + 9 * 86400
+    assert store.collect(7, now=now) == 0
+    # Storage compression is an in-place update. Keep its earlier ref index.
+    with sqlite3.connect(store.db) as db:
+        pos, raw = db.execute("SELECT position,record FROM messages WHERE session_key=?", (other.key,)).fetchall()[-1]
+        db.execute("UPDATE messages SET record=? WHERE session_key=? AND position=?",
+                   (zlib.compress(raw.encode()), other.key, pos))
+    assert store.collect(7, now=now) == 0
+    with sqlite3.connect(store.db) as db:
+        db.execute("UPDATE sessions SET last_archived=2 WHERE key=?", (other.key,))
+        db.execute("INSERT INTO pending_inputs VALUES(?,?,?,?)", (other.key, "deferred", 0, json.dumps({"media": [ref]})))
+    assert store.collect(7, now=now) == 0
+    with sqlite3.connect(store.db) as db:
+        db.execute("DELETE FROM pending_inputs WHERE session_key=?", (other.key,))
+        db.execute("INSERT INTO checkpoints VALUES(?,?)", (other.key, json.dumps({"image": ref})))
+    assert store.collect(7, now=now) == 0
+    with sqlite3.connect(store.db) as db:
+        db.execute("DELETE FROM checkpoints WHERE session_key=?", (other.key,))
+        db.execute("UPDATE sessions SET metadata=? WHERE key=?", (json.dumps({"checkpoint": ref}), other.key))
+    assert store.collect(7, now=now) == 0
+    with sqlite3.connect(store.db) as db:
+        db.execute("UPDATE sessions SET metadata='{}' WHERE key=?", (other.key,))
+    assert store.collect(7, now=now) == 1
+    assert store.source("group", display_ref(ref)) == "https://cdn.example/a"
+    with pytest.raises(ValueError, match="original attachment"):
+        store.store("group", display_ref(ref), PNG + b"changed")
+    assert read_ref(ref) is None
+    store.store("group", display_ref(ref), PNG)
+    assert read_ref(ref)[0] == PNG
+
+
+def test_gc_never_scans_message_records_after_index_install(tmp_path, monkeypatch):
+    import sqlite3
+
+    manager = SessionManager(tmp_path / "workspace", sessions_root=tmp_path / "sessions")
+    session = manager.get_or_create("subagent:large")
+    session.messages = [{"role": "user", "content": "old" * 30000} for _ in range(100)]
+    manager.save(session)
+    store = QQImages(manager.sessions_dir / "sessions.sqlite3", "app")
+    ref = store.allocate("group", "raw", 0, "https://cdn.example/a", 1)
+    store.store("group", display_ref(ref), PNG)
+    statements = []
+    connect = store.connect
+
+    def traced_connect():
+        db = connect()
+        db.set_trace_callback(statements.append)
+        return db
+
+    monkeypatch.setattr(store, "connect", traced_connect)
+    assert store.collect(7, now=time.time() + 9 * 86400) == 1
+    query = next(sql for sql in statements if "SELECT DISTINCT q.digest" in sql)
+    with sqlite3.connect(store.db) as db:
+        plan = " ".join(row[-1] for row in db.execute("EXPLAIN QUERY PLAN " + query))
+    assert "qq_image_refs" in plan and "qq_images_digest" in plan
+    assert not any("FROM messages" in sql for sql in statements)
+
+
+def test_restore_repairs_corrupt_cached_blob_without_changing_identity(tmp_path):
+    manager = SessionManager(tmp_path / "workspace", sessions_root=tmp_path / "sessions")
+    store = QQImages(manager.sessions_dir / "sessions.sqlite3", "app")
+    ref = store.allocate("group", "raw", 0, "https://cdn.example/a", 1)
+    store.store("group", display_ref(ref), PNG)
+    blob = next(store.blobs.iterdir())
+    blob.write_bytes(b"\x89PNG\r\n\x1a\n" + b"corrupt")
+    assert read_ref(ref) is None
+    store.store("group", display_ref(ref), PNG)
+    assert read_ref(ref)[0] == PNG
+
+def test_legacy_compressed_records_do_not_disable_index_but_new_unknown_blobs_do(tmp_path):
+    import sqlite3
+    import zlib
+
+    manager = SessionManager(tmp_path / "workspace", sessions_root=tmp_path / "sessions")
+    session = manager.get_or_create("subagent:legacy")
+    session.add_message("user", "old")
+    manager.save(session)
+    with sqlite3.connect(manager.sessions_dir / "sessions.sqlite3") as db:
+        (record,) = db.execute("SELECT record FROM messages WHERE session_key=?", (session.key,)).fetchone()
+        db.execute("UPDATE messages SET record=? WHERE session_key=?", (zlib.compress(record.encode()), session.key))
+    store = QQImages(manager.sessions_dir / "sessions.sqlite3", "app")
+    ref = store.allocate("group", "raw", 0, "https://cdn.example/a", 1)
+    store.store("group", display_ref(ref), PNG)
+    with sqlite3.connect(store.db) as db:
+        assert db.execute("SELECT ready FROM qq_image_index_state").fetchone()[0] == 1
+        # A foreign compressed insert has no proven reference index.
+        db.execute("INSERT INTO messages VALUES(?,?,?)",
+                   (session.key, 1, zlib.compress(json.dumps({"media": [ref]}).encode())))
+        assert db.execute("SELECT ready FROM qq_image_index_state").fetchone()[0] == 0
+    assert store.collect(7, now=time.time() + 9 * 86400) == 0
+    assert read_ref(ref)[0] == PNG
