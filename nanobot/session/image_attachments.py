@@ -33,7 +33,7 @@ def _media_index(block: dict[str, object]) -> int | None:
 
 
 def persist_user_image_blocks(content: Sequence[object], *, store_images: bool = True, media: Sequence[str] = ()) -> list[object]:
-    from nanobot.channels.qq.images import is_ref
+    from nanobot.utils.image_refs import is_ref
 
     stored: list[object] = []
     for value in content:
@@ -112,7 +112,8 @@ def replay_user_image_blocks(
 
 
 def _load_image(image_id: object) -> str | None:
-    from nanobot.channels.qq.images import data_url, is_ref
+    from nanobot.channels.qq.images import data_url
+    from nanobot.utils.image_refs import is_ref
 
     if isinstance(image_id, str) and is_ref(image_id):
         return data_url(image_id)

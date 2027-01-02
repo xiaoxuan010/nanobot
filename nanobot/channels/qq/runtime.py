@@ -1015,7 +1015,7 @@ class QQChannel(BaseChannel):
             raise ValueError("Image source unavailable") from None
 
     async def _ingest_image(self, scope: str, message_id: str, index: int, url: str, received: float) -> str:
-        from nanobot.channels.qq.images import display_ref
+        from nanobot.utils.image_refs import display_ref
 
         store = self._image_store()
         assert store is not None
@@ -1243,7 +1243,7 @@ class QQChannel(BaseChannel):
                     if path:
                         media_paths.append(path)
                     att_meta.append({**info, "saved_path": path})
-                    from nanobot.channels.qq.images import display_ref
+                    from nanobot.utils.image_refs import display_ref
 
                     recv_lines.append(f"- Quoted attachment {display_ref(path) if path else '[download failed]'}")
 
@@ -1332,7 +1332,7 @@ class QQChannel(BaseChannel):
             ctype = getattr(att, "content_type", None) or ""
 
             if image_scope and self._image_store() is not None and (ctype.startswith("image/") or _is_image_name(filename)):
-                from nanobot.channels.qq.images import display_ref
+                from nanobot.utils.image_refs import display_ref
 
                 ref = await self._ingest_image(*image_scope, index, url, time.time())
                 media_paths.append(ref)

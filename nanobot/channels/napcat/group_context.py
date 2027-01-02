@@ -158,7 +158,7 @@ def _label_group_images(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 prepared.append(block)
                 continue
             number += 1
-            from nanobot.channels.qq.images import is_ref
+            from nanobot.utils.image_refs import is_ref
 
             label = f"[{display_image_path(path)}]" if is_ref(path) else f"[Image #{number}]"
             text = text.replace(marker, label, 1)

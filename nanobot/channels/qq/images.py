@@ -12,21 +12,12 @@ from uuid import uuid4
 
 from nanobot.config.paths import get_data_dir
 from nanobot.utils.helpers import detect_image_mime
+from nanobot.utils.image_refs import QQ_IMAGE_REF
 
-_REF = re.compile(r"qqimg:([0-9a-f]{32}):(i[1-9][0-9]{0,18})\Z")
 _ALIAS = re.compile(r"i[1-9][0-9]{0,18}\Z")
 _DATABASES: dict[str, Path] = {}
 RESTORE_GRACE = 86400
 _GC_BATCH = 128
-
-
-def is_ref(value: object) -> bool:
-    return isinstance(value, str) and _REF.fullmatch(value) is not None
-
-
-def display_ref(value: str) -> str:
-    match = _REF.fullmatch(value)
-    return match[2] if match else value
 
 
 class QQImages:
@@ -220,7 +211,7 @@ class QQImages:
 
 
 def read_ref(ref: str, *, touch: bool = False) -> tuple[bytes, str] | None:
-    match = _REF.fullmatch(ref)
+    match = QQ_IMAGE_REF.fullmatch(ref)
     if not match:
         return None
     db_path = _DATABASES.get(match[1], get_data_dir() / "sessions" / match[1] / "sessions.sqlite3")

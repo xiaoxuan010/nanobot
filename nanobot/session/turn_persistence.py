@@ -79,7 +79,7 @@ def redact_persisted_tool_images(content: list[object]) -> list[object]:
 
 
 def _persist_qq_tool_images(content: Sequence[object], *, store_images: bool = True) -> list[object]:
-    from nanobot.channels.qq.images import is_ref
+    from nanobot.utils.image_refs import is_ref
 
     result: list[object] = []
     for block in content:

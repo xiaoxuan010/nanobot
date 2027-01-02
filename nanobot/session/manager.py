@@ -406,7 +406,7 @@ class Session:
             image_cache: dict[str, str] = {}
             for entry in out:
                 content = entry["content"]
-                from nanobot.channels.qq.images import is_ref
+                from nanobot.utils.image_refs import is_ref
 
                 if isinstance(content, list) and (entry["role"] == "user" or (
                     entry["role"] == "tool" and any(isinstance(block, dict) and is_ref(cast(dict[str, object], block).get("id"))

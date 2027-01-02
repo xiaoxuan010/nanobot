@@ -316,7 +316,8 @@ class ContextBuilder:
         slots: list[tuple[str, bool]] = []
         has_references = "[Image #" in text
         for index, path in enumerate(image_paths or ()):
-            from nanobot.channels.qq.images import is_ref, read_ref
+            from nanobot.channels.qq.images import read_ref
+            from nanobot.utils.image_refs import is_ref
 
             p = Path(path)
             if is_ref(path):

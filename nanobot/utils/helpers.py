@@ -403,8 +403,8 @@ def safe_filename(name: str) -> str:
 
 def display_image_path(path: str) -> str:
     """Shorten NapCat media paths under the current user's home directory."""
-    from nanobot.channels.qq.images import display_ref
     from nanobot.config.paths import get_config_path
+    from nanobot.utils.image_refs import display_ref
 
     path = display_ref(path)
     candidate = Path(path)

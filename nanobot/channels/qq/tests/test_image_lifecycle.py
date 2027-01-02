@@ -8,10 +8,11 @@ import pytest
 
 from nanobot.agent.context import ContextBuilder
 from nanobot.agent.tools.registry import ToolRegistry
-from nanobot.channels.qq.images import QQImages, display_ref, read_ref
+from nanobot.channels.qq.images import QQImages, read_ref
 from nanobot.channels.qq.tests.test_group_agent import gateway  # noqa: F401, F811
 from nanobot.session.image_attachments import persist_user_image_blocks, replay_user_image_blocks
 from nanobot.session.manager import SessionManager
+from nanobot.utils.image_refs import display_ref
 
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aE8sAAAAASUVORK5CYII=")
 
