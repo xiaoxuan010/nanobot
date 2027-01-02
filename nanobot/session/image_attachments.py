@@ -111,6 +111,47 @@ def replay_user_image_blocks(
     return replay
 
 
+def recover_misclassified_qq_images(content: str, metadata: object) -> tuple[str, list[str]]:
+    """Recover the short-lived release's attachment breadcrumbs without rewriting history."""
+    from nanobot.utils.image_refs import is_ref
+
+    if "[Attachment: qqimg:" not in content or not isinstance(metadata, dict):
+        return content, []
+    # Only trust exact private image references present in our channel metadata.
+    # User-supplied strings must never be interpreted as attachment references.
+    known: set[str] = set()
+
+    def scan(value: object) -> None:
+        if isinstance(value, str) and is_ref(value):
+            known.add(value)
+        elif isinstance(value, dict):
+            for child in cast(dict[str, object], value).values():
+                scan(child)
+        elif isinstance(value, list):
+            for child in cast(list[object], value):
+                scan(child)
+
+    observations = cast(dict[str, object], metadata)
+    for key in ("napcat_observation", "qq_message"):
+        scan(observations.get(key))
+    recovered: list[str] = []
+    lines = content.splitlines(keepends=True)
+    # The affected release appended one exact breadcrumb per image at the
+    # end. Do not alter a quoted marker or one embedded in message text.
+    while lines:
+        line = lines[-1].strip()
+        if not line.startswith("[Attachment: ") or not line.endswith("]"):
+            break
+        ref = line[len("[Attachment: "):-1]
+        if ref not in known:
+            break
+        recovered.append(ref)
+        lines.pop()
+    if not recovered:
+        return content, []
+    return "".join(lines).rstrip(), list(reversed(recovered))
+
+
 def _load_image(image_id: object) -> str | None:
     from nanobot.channels.qq.images import data_url
     from nanobot.utils.image_refs import is_ref

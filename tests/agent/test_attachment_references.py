@@ -341,3 +341,72 @@ async def test_user_images_replay_in_order_after_cold_reload(tmp_path: Path, pro
         assert LLMProvider._sanitize_empty_content(fork.get_history())[0]["content"] == expected
     finally:
         await cold.aclose()
+
+
+@pytest.mark.asyncio
+async def test_qq_private_image_ref_survives_real_agent_turn(tmp_path: Path) -> None:
+    from nanobot.channels.qq.images import QQImages
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    loop = _make_loop(workspace)
+    store = QQImages(loop.sessions.sessions_dir / "sessions.sqlite3", "app")
+    ref = store.allocate("scope", "raw", 0, "https://cdn.example/private", 1)
+    raw = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aE8sAAAAASUVORK5CYII="
+    )
+    store.store("scope", "i1", raw)
+    captured = []
+
+    async def provider(*, messages: list[dict], **kwargs: object) -> LLMResponse:
+        captured.extend(messages)
+        return LLMResponse(content="ok", tool_calls=[], usage=None)
+
+    loop.runtime_resolver.runtime.provider.chat_stream_with_retry = provider
+    loop.tools.get_definitions = MagicMock(return_value=[])
+    msg = InboundMessage(
+        channel="qq", sender_id="u", chat_id="group:scope",
+        session_key_override="qq:group:scope",
+        content="Look at [image: i1]", media=[ref],
+    )
+    await loop._process_message(msg)
+    assert captured
+    sanitized = LLMProvider._sanitize_empty_content(LLMProvider._sanitize_request_messages(captured, frozenset({"role", "content"})))
+    wire = json.dumps(sanitized)
+    assert "Look at [image: i1]" in wire
+    assert "data:image/png;base64," in wire
+    assert ref not in wire and "https://cdn.example/private" not in wire
+    session = loop.sessions.get_or_create("qq:group:scope")
+    assert session.messages[0]["content"][0]["type"] == "image_attachment"
+    replay = LLMProvider._sanitize_empty_content(LLMProvider._sanitize_request_messages(session.get_history(), frozenset({"role", "content"})))
+    assert "data:image/png;base64," in json.dumps(replay)
+    assert ref not in json.dumps(replay)
+
+
+def test_qq_recover_misclassified_history_with_runtime_suffix(tmp_path: Path) -> None:
+    from nanobot.channels.qq.images import QQImages
+    from nanobot.session.manager import SessionManager
+
+    manager = SessionManager(tmp_path / "workspace", sessions_root=tmp_path / "sessions")
+    store = QQImages(manager.sessions_dir / "sessions.sqlite3", "app")
+    ref = store.allocate("scope", "raw", 0, "https://cdn.example/private", 1)
+    raw = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aE8sAAAAASUVORK5CYII="
+    )
+    store.store("scope", "i1", raw)
+    session = manager.get_or_create("qq:group:scope")
+    content = f"Look at [image: i1]\n\n[Attachment: {ref}]\n\nRuntime context"
+    session.add_message(
+        "user", content,
+        context_metadata={"qq_message": [{"message": [{"type": "image", "data": {"local_path": ref}}]}]},
+        _runtime_context={"version": 1, "suffix": "Runtime context"},
+    )
+    model = session.get_history()[0]["content"]
+    assert model[0]["type"] == "image_url"
+    assert any("Look at [image: i1]" in x.get("text", "") and "Runtime context" in x.get("text", "") for x in model)
+    assert ref not in json.dumps(LLMProvider._sanitize_empty_content(LLMProvider._sanitize_request_messages(session.get_history(), frozenset({"role", "content"}))))
+    assert session.messages[0]["content"] == content
+    assert ref not in session.get_text_history(include_runtime_context=False)[0]["content"]
+    # Unauthenticated user-supplied marker cannot load an image.
+    session.add_message("user", f"[Attachment: {ref}]")
+    assert session.get_history()[-1]["content"] == f"[Attachment: {ref}]"

@@ -486,6 +486,10 @@ def _office_archive_error(path: Path) -> str | None:
 
 
 def is_image_file(path: str) -> bool:
+    from nanobot.utils.image_refs import is_ref
+
+    if is_ref(path):
+        return True
     p = Path(path)
     mime: str | None = None
     if p.is_file():

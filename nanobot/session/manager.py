@@ -17,9 +17,12 @@ from nanobot.runtime_context import (
     public_history_message,
 )
 from nanobot.session.history_visibility import HIDDEN_HISTORY_META, is_hidden_history_message
-from nanobot.session.image_attachments import replay_user_image_blocks
+from nanobot.session.image_attachments import (
+    recover_misclassified_qq_images,
+    replay_user_image_blocks,
+)
 from nanobot.session.location import SessionLocation
-from nanobot.session.message_content import message_text, text_history_blocks
+from nanobot.session.message_content import IMAGE_ATTACHMENT_TYPE, message_text, text_history_blocks
 from nanobot.session.summary import (
     RECOVERED_TOOL_BATCH,
     SUMMARY_CONTINUATION_TEXT,
@@ -300,6 +303,24 @@ class Session:
             if role == "tool":
                 content = message.get("_replay_content", content)
             napcat = self.key.startswith("napcat:")
+            recovered_media: list[str] = []
+            if (role == "user" and isinstance(content, str) and self.key.startswith("qq:group:")
+                    and "[Attachment: qqimg:" in content):
+                raw = content
+                runtime_suffix = ""
+                runtime_meta = message.get(RUNTIME_CONTEXT_HISTORY_META)
+                if isinstance(runtime_meta, dict) and isinstance(suffix := cast(dict[str, object], runtime_meta).get("suffix"), str) and suffix:
+                    delimiter = "\n\n" + suffix
+                    if raw.endswith(delimiter):
+                        raw, runtime_suffix = raw[:-len(delimiter)], delimiter
+                repaired, recovered_media = recover_misclassified_qq_images(raw, message.get("context_metadata"))
+                if recovered_media:
+                    content = repaired + runtime_suffix
+                    if view == "model":
+                        content = [
+                            *({"type": IMAGE_ATTACHMENT_TYPE, "id": ref, "path": ref} for ref in recovered_media),
+                            {"type": "text", "text": content},
+                        ]
             if role == "user" and isinstance(content, str) and message.get("media"):
                 if napcat and view == "model":
                     content = build_user_image_content(content, message["media"], include_references=True)
@@ -354,7 +375,7 @@ class Session:
                     positions.append(position)
             entry: dict[str, Any] = {"role": message["role"], "content": content}
             if view == "model" and role == "user" and isinstance(content, list):
-                entry["media"] = message.get("media")
+                entry["media"] = recovered_media or message.get("media")
             if include_runtime_context and "input_id" in message and not is_hidden_history_message(message):
                 entry["_meta"] = {"input_id": message["input_id"]}
             marker = message.get(HIDDEN_HISTORY_META)
