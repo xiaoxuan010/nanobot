@@ -1037,6 +1037,14 @@ class QQChannel(BaseChannel):
             raise ValueError("Image unavailable or expired")
         return value, f"qqimg:{store.namespace}:{alias}"
 
+    async def _get_image_path(self, group_id: str, alias: str) -> tuple[Path, str]:
+        store = self._image_store()
+        assert store is not None
+        value = await asyncio.to_thread(store.cached_path, group_id, alias)
+        if value is None:
+            raise ValueError("Image unavailable or expired")
+        return value
+
     async def _prepare_group_message(self, message: GroupMessage) -> GroupMessage:
         segments: list[dict[str, Any]] = []
         media: list[str] = []
@@ -1142,7 +1150,7 @@ class QQChannel(BaseChannel):
                             self._transcribe_group_voice, voice, passive=passive,
                             get_image=(lambda alias: self._get_image(group_id, alias)) if image_store else None,
                             image_retention_days=self.config.image_retention_days,
-                            image_private_root=image_store.db.parent if image_store else None)
+                            get_image_path=(lambda alias: self._get_image_path(group_id, alias)) if image_store else None)
 
     async def _transcribe_group_voice(self, message: GroupMessage) -> str:
         from nanobot.audio.transcription import resolve_transcription_config, transcribe_audio_file

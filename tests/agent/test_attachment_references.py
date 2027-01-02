@@ -359,15 +359,21 @@ async def test_qq_private_image_ref_survives_real_agent_turn(tmp_path: Path) -> 
     )
     store.store("scope", "i1", raw)
     captured = []
+    first_request = []
     calls = 0
 
     async def fetch(alias: str):
         return store.read("scope", alias), ref
 
+    async def fetch_path(alias: str):
+        value = store.cached_path("scope", alias)
+        assert value is not None
+        return value
+
     loop.turn_policy_provider = lambda message, key, tools: group_policy(
         message, "scope", tools, AsyncMock(), QQGroupHistory("scope", key, loop.sessions),
         AsyncMock(), AsyncMock(), None, passive=False,
-        get_image=fetch, image_private_root=store.db.parent,
+        get_image=fetch, get_image_path=fetch_path,
     )
 
     async def provider(*, messages: list[dict], **kwargs: object) -> LLMResponse:
@@ -375,8 +381,9 @@ async def test_qq_private_image_ref_survives_real_agent_turn(tmp_path: Path) -> 
         calls += 1
         captured.extend(messages)
         if calls == 1:
+            first_request.extend(messages)
             return LLMResponse(content=None, tool_calls=[ToolCallRequest(
-                "save-1", "save_image", {"image_id": "i1", "path": "saved/original"},
+                "path-1", "get_image", {"image_id": "i1", "mode": "path"},
             )], usage=None)
         return LLMResponse(content="ok", tool_calls=[], usage=None)
 
@@ -388,14 +395,18 @@ async def test_qq_private_image_ref_survives_real_agent_turn(tmp_path: Path) -> 
     )
     await loop._process_message(msg)
     assert captured and calls == 2
-    assert (workspace / "saved/original.png").read_bytes() == raw
+    assert not (workspace / "saved").exists()
     assert any("read-only temporary cache" in str(m.get("content")) and "24 hours" in str(m.get("content")) for m in captured)
-    assert any(m.get("role") == "tool" and "saved/original.png" in str(m.get("content")) for m in captured)
+    tool_result = next(m["content"] for m in captured if m.get("role") == "tool")
+    path_result = json.loads(tool_result)
+    assert Path(path_result["path"]).read_bytes() == raw
+    assert path_result["extension"] == ".png" and "base64" not in tool_result
     sanitized = LLMProvider._sanitize_empty_content(LLMProvider._sanitize_request_messages(captured, frozenset({"role", "content"})))
     wire = json.dumps(sanitized)
     assert "Look at [image: i1]" in wire
     assert "data:image/png;base64," in wire
     assert ref not in wire and "https://cdn.example/private" not in wire
+    assert json.dumps(path_result["path"])[1:-1] not in json.dumps(first_request)
     session = loop.sessions.get_or_create("qq:group:scope")
     assert session.messages[0]["content"][0]["type"] == "image_attachment"
     replay = LLMProvider._sanitize_empty_content(LLMProvider._sanitize_request_messages(session.get_history(), frozenset({"role", "content"})))

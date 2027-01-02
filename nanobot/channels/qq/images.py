@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import base64
-import os
 import re
 import sqlite3
 import time
@@ -172,7 +171,7 @@ class QQImages:
             self.blobs.mkdir(mode=0o700, exist_ok=True)
             path = self.blobs / digest
             valid_blob = False
-            if path.is_file():
+            if not path.is_symlink() and path.is_file():
                 with path.open("rb") as existing:
                     valid_blob = file_digest(existing, "sha256").hexdigest() == digest
             if not valid_blob:
@@ -188,6 +187,24 @@ class QQImages:
     def read(self, scope: str, alias: str) -> tuple[bytes, str] | None:
         self.validate_scope(scope, alias)
         return read_ref(f"qqimg:{self.namespace}:{alias}", touch=True)
+
+    def cached_path(self, scope: str, alias: str) -> tuple[Path, str] | None:
+        """Return a verified existing cache file, renewing explicit-access grace."""
+        self.validate_scope(scope, alias)
+        value = _lookup_cached_ref(f"qqimg:{self.namespace}:{alias}", touch=True)
+        if value is None:
+            return None
+        path, digest, mime = value
+        try:
+            with path.open("rb") as stream:
+                if detect_image_mime(stream.read(16)) != mime:
+                    return None
+                stream.seek(0)
+                if file_digest(stream, "sha256").hexdigest() != digest:
+                    return None
+            return path, mime
+        except OSError:
+            return None
 
     def collect(self, days: float, *, now: float | None = None) -> int:
         """Keep all active, checkpoint, and pending references; prune only binary data."""
@@ -231,7 +248,7 @@ class QQImages:
             return deleted
 
 
-def read_ref(ref: str, *, touch: bool = False) -> tuple[bytes, str] | None:
+def _lookup_cached_ref(ref: str, *, touch: bool = False) -> tuple[Path, str, str] | None:
     match = QQ_IMAGE_REF.fullmatch(ref)
     if not match:
         return None
@@ -245,18 +262,28 @@ def read_ref(ref: str, *, touch: bool = False) -> tuple[bytes, str] | None:
             row = db.execute("SELECT digest,mime FROM qq_images WHERE ordinal=?", (int(match[2][1:]),)).fetchone()
             if not row or not row[0] or not re.fullmatch(r"[0-9a-f]{64}", row[0]):
                 return None
-            path = db_path.parent / "qq-image-blobs" / row[0]
-            if not path.is_file():
+            path = (db_path.parent / "qq-image-blobs" / row[0]).absolute()
+            if path.is_symlink() or not path.is_file() or path.resolve(strict=True) != path:
                 return None
             if touch:
                 db.execute("UPDATE qq_images SET touched=?,cached=1 WHERE ordinal=?", (time.time(), int(match[2][1:])))
-        # Commit the restoration grace before disk I/O, so reading a large
-        # attachment does not hold the SQLite write lock.
+        # Commit access grace before disk I/O, not under the SQLite write lock.
+        return path, str(row[0]), str(row[1])
+    except (OSError, RuntimeError, sqlite3.Error, OverflowError):
+        return None
+
+
+def read_ref(ref: str, *, touch: bool = False) -> tuple[bytes, str] | None:
+    value = _lookup_cached_ref(ref, touch=touch)
+    if value is None:
+        return None
+    path, digest, mime = value
+    try:
         raw = path.read_bytes()
-        if sha256(raw).hexdigest() != row[0] or detect_image_mime(raw) != row[1]:
+        if sha256(raw).hexdigest() != digest or detect_image_mime(raw) != mime:
             return None
-        return raw, str(row[1])
-    except (OSError, sqlite3.Error, OverflowError):
+        return raw, mime
+    except OSError:
         return None
 
 
@@ -269,71 +296,12 @@ def data_url(ref: str) -> str | None:
 
 
 _IMAGE_EXTENSIONS = {
-    "image/png": (".png",),
-    "image/jpeg": (".jpg", ".jpeg"),
-    "image/gif": (".gif",),
-    "image/webp": (".webp",),
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/gif": ".gif",
+    "image/webp": ".webp",
 }
 
 
-def workspace_image_path(relative: str) -> Path:
-    """Accept only portable relative workspace paths, not cache or OS paths."""
-    if not relative or relative.startswith(("/", "~")) or "\\" in relative or ":" in relative:
-        raise ValueError("Use a workspace-relative image path with / separators")
-    parts = relative.split("/")
-    if any(part in ("", ".", "..") for part in parts):
-        raise ValueError("Use a workspace-relative image path without traversal")
-    if any(part.lower() == "qq-image-blobs" for part in parts):
-        raise ValueError("The temporary image cache is read-only")
-    return Path(*parts)
-
-
-def save_workspace_image(
-    workspace: Path, relative: Path, raw: bytes, mime: str, private_root: Path,
-) -> str:
-    """Create an independent original copy; never modify or overwrite the cache."""
-    extensions = _IMAGE_EXTENSIONS.get(mime)
-    if not extensions or detect_image_mime(raw) != mime:
-        raise ValueError("Unsupported image format")
-    if not relative.suffix:
-        relative = relative.with_suffix(extensions[0])
-    elif relative.suffix.lower() not in extensions:
-        raise ValueError(f"Image format requires extension {extensions[0]}")
-    root = workspace.resolve(strict=True)
-    destination = root / relative
-    resolved = destination.resolve()
-    if resolved != destination or not resolved.is_relative_to(root):
-        raise ValueError("Image destination must not use symlinks or leave the workspace")
-    if resolved.is_relative_to(private_root.resolve()):
-        raise ValueError("The temporary image cache is read-only")
-    # The exclusive create prevents accidental overwrite, including a symlink
-    # at the destination. On POSIX anchor each parent to a directory descriptor
-    # so a concurrent symlink replacement cannot redirect the write.
-    if os.name == "posix":
-        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-        fd = os.open(root, flags)
-        try:
-            for part in relative.parts[:-1]:
-                try:
-                    os.mkdir(part, dir_fd=fd)
-                except FileExistsError:
-                    pass
-                next_fd = os.open(part, flags, dir_fd=fd)
-                os.close(fd)
-                fd = next_fd
-            handle = os.open(relative.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
-            try:
-                with os.fdopen(handle, "wb") as stream:
-                    stream.write(raw)
-            except BaseException:
-                os.unlink(relative.name, dir_fd=fd)
-                raise
-        finally:
-            os.close(fd)
-    else:
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        if destination.resolve() != destination:
-            raise ValueError("Image destination must not use symlinks or leave the workspace")
-        with destination.open("xb") as stream:
-            stream.write(raw)
-    return relative.as_posix()
+def image_extension(mime: str) -> str:
+    return _IMAGE_EXTENSIONS[mime]

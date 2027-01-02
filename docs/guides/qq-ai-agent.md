@@ -143,9 +143,11 @@ defaults to `1` (24 hours after receipt). The gateway protects uncompressed,
 pending and checkpointed context references, and keeps images for 24 hours
 after their last explicit cache access through an image tool. Cleanup therefore may occur later than the
 configured minimum. The agent can use `get_image` to read an image that
-remains cached, or `save_image` with an image ID and workspace-relative
-filename to keep an important original. Saved files are independent copies;
-the tool never overwrites existing files. After cache eviction the image is
+remains cached. To keep an important original, explicitly request
+`get_image` with `mode: "path"` and use bash `cp` to copy the returned
+read-only temporary file into the workspace, using the suggested extension.
+The copied file is independent of the cache; no permanent copy is made
+automatically. After cache eviction the image is
 unavailable by ID, because the transient QQ CDN address is no longer retained.
 
 Upgrading from the earlier image cache schema automatically drops the obsolete

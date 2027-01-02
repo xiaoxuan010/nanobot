@@ -23,8 +23,7 @@ from nanobot.channels.napcat.group_rendering import render_group_messages
 from nanobot.channels.qq.aliases import Kind, QQAliases
 from nanobot.channels.qq.images import (
     DEFAULT_IMAGE_RETENTION_DAYS,
-    save_workspace_image,
-    workspace_image_path,
+    image_extension,
 )
 from nanobot.security.workspace_access import current_tool_workspace
 from nanobot.utils.helpers import strip_think
@@ -418,13 +417,15 @@ class NativeAction(Tool):
 
 
 ImageFetch = Callable[[str], Awaitable[tuple[tuple[bytes, str], str]]]
+ImagePath = Callable[[str], Awaitable[tuple[Path, str]]]
 
 
 class GetImage(Tool):
     _plugin_discoverable = False
 
-    def __init__(self, fetch: ImageFetch) -> None:
+    def __init__(self, fetch: ImageFetch, path: ImagePath | None) -> None:
         self.fetch = fetch
+        self.path = path
 
     @property
     def name(self):
@@ -432,17 +433,34 @@ class GetImage(Tool):
 
     @property
     def description(self):
-        return "Read a cached QQ image by its stable current-group image ID, e.g. i123. Expired images cannot be retrieved."
+        return "Read a cached QQ image by current-group ID (i123). Return the image or its read-only temporary path. Expired images are unavailable."
+
+    @property
+    def read_only(self) -> bool:
+        return True
 
     @property
     def parameters(self):
-        return {"type": "object", "properties": {"image_id": {"type": "string"}}, "required": ["image_id"], "additionalProperties": False}
+        return {
+            "type": "object",
+            "properties": {
+                "image_id": {"type": "string"},
+                "mode": {"type": "string", "enum": ["image", "path"], "default": "image"},
+            },
+            "required": ["image_id"],
+            "additionalProperties": False,
+        }
 
     async def execute(self, **kwargs: Any) -> Any:
         from nanobot.utils.helpers import build_image_content_blocks
 
         alias = kwargs["image_id"]
         try:
+            if kwargs.get("mode", "image") == "path":
+                if self.path is None:
+                    return ToolResult.error("Image path unavailable")
+                path, mime = await self.path(alias)
+                return ToolResult(json.dumps({"path": str(path), "mime": mime, "extension": image_extension(mime)}, ensure_ascii=False))
             (raw, mime), ref = await self.fetch(alias)
             return build_image_content_blocks(raw, mime, ref, f"[image: {alias}]")
         except ValueError as exc:
@@ -451,58 +469,11 @@ class GetImage(Tool):
             return ToolResult.error("Image unavailable in this group.")
 
 
-class SaveImage(Tool):
-    _plugin_discoverable = False
-
-    def __init__(self, fetch: ImageFetch, private_root: Path) -> None:
-        self.fetch = fetch
-        self.private_root = private_root
-
-    @property
-    def name(self) -> str:
-        return "save_image"
-
-    @property
-    def description(self) -> str:
-        return "Save an original QQ image by its current-group iID as a permanent workspace file. Creates an independent copy without overwriting existing files."
-
-    @property
-    def parameters(self) -> dict[str, Any]:
-        return {
-            "type": "object",
-            "properties": {
-                "image_id": {"type": "string", "description": "QQ image ID, e.g. i123"},
-                "path": {"type": "string", "description": "Workspace-relative filename, using / separators. The original format extension is added when omitted."},
-            },
-            "required": ["image_id", "path"],
-            "additionalProperties": False,
-        }
-
-    async def execute(self, **kwargs: Any) -> ToolResult:
-        context = current_request_context()
-        if context is None or context.workspace is None:
-            return ToolResult.error("Saving an image requires an active workspace")
-        workspace = current_tool_workspace(context.workspace).project_path
-        if workspace is None:
-            return ToolResult.error("Saving an image requires an active workspace")
-        try:
-            relative = workspace_image_path(kwargs["path"])
-            (raw, mime), _ = await self.fetch(kwargs["image_id"])
-            saved = await asyncio.to_thread(save_workspace_image, workspace, relative, raw, mime, self.private_root)
-            return ToolResult(json.dumps({"status": "saved", "path": saved, "mime": mime}, ensure_ascii=False))
-        except FileExistsError:
-            return ToolResult.error("File already exists; choose a different workspace-relative filename")
-        except ValueError as exc:
-            return ToolResult.error(str(exc))
-        except (OSError, RuntimeError):
-            return ToolResult.error("Could not save the image to the workspace")
-
-
 def group_policy(
     message: InboundMessage, group_id: str, tools: ToolRegistry, reply: Reply,
     history: QQGroupHistory, recall: Recall, transcribe: Transcript, voice: Voice | None,
     *, passive: bool, get_image: ImageFetch | None = None,
-    image_retention_days: int = DEFAULT_IMAGE_RETENTION_DAYS, image_private_root: Path | None = None,
+    image_retention_days: int = DEFAULT_IMAGE_RETENTION_DAYS, get_image_path: ImagePath | None = None,
 ) -> TurnPolicy:
     send = PassiveReply(group_id, reply, history)
     quote = PassiveReply(group_id, reply, history, name="reply_message")
@@ -515,9 +486,7 @@ def group_policy(
     registry.register(send)
     registry.register(quote)
     if get_image is not None:
-        registry.register(GetImage(get_image))
-        if image_private_root is not None:
-            registry.register(SaveImage(get_image, image_private_root))
+        registry.register(GetImage(get_image, get_image_path))
     for name in ("recall_message", "get_voice_transcript", "send_voice"):
         if name != "send_voice" or voice is not None:
             registry.register(NativeAction(name, send, recall, transcribe, voice))
@@ -529,13 +498,11 @@ def group_policy(
     if get_image is not None:
         retention = "24 hours" if image_retention_days == 1 else f"{max(0, image_retention_days)} days"
         prompt += (
-            f"\nQQ image IDs i123 identify received attachments in a read-only temporary cache. "
-            f"The cache retains images for at least {retention} from receipt; active context images are protected, "
-            "and explicit get_image/save_image reads extend retention to 24 hours after the last access. "
-            "Use get_image to retrieve a cached image, or pass its ID in media when sending. "
-            "Once evicted, the image is unavailable by ID: original QQ links expire quickly (often around one hour) and are not stored. "
-            "Do not modify or delete the cache. Use save_image to explicitly copy important images into the workspace "
-            "before expiry; saved workspace files are independent of the cache."
+            f"\nQQ image IDs (i123) refer to a read-only temporary cache. Retained for at least {retention} "
+            "from receipt; active context is protected and explicit reads extend retention to 24 hours after access. "
+            "Evicted images are unavailable; CDN URLs are not stored. View via get_image; send by image ID. "
+            "For important images, get_image(mode=path) then bash cp to the workspace with the suggested extension. "
+            "Never edit or delete the cache."
         )
     return TurnPolicy(
         registry, prompt,

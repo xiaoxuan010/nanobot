@@ -354,8 +354,11 @@ def test_default_retention_and_upgrade_drops_only_legacy_url(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_save_image_independent_workspace_copy_and_expiry(gateway, tmp_path, monkeypatch):  # noqa: F811
-    from nanobot.agent.tools.context import RequestContext, request_context
+async def test_get_image_path_mode_and_expiry(gateway, tmp_path, monkeypatch):  # noqa: F811
+    import shutil
+    import sqlite3
+    from pathlib import Path
+
     from nanobot.channels.qq.tests.test_group_agent import batch
 
     channel, emit, _ = gateway
@@ -372,49 +375,64 @@ async def test_save_image_independent_workspace_copy_and_expiry(gateway, tmp_pat
     alias = display_ref(inbound.media[0])
     store = channel._image_store()
     policy = channel.turn_policy(inbound, inbound.session_key, ToolRegistry())
-    assert "24 hours" in policy.instructions and "save_image" in policy.instructions
+    assert "24 hours" in policy.instructions and "get_image(mode=path)" in policy.instructions and "bash cp" in policy.instructions
     assert "read-only temporary cache" in policy.instructions
+    assert "get_image" in policy.tools.tool_names and "save_image" not in policy.tools.tool_names
     channel.config.image_retention_days = 3
     assert "3 days" in channel.turn_policy(inbound, inbound.session_key, ToolRegistry()).instructions
     other = store.allocate("other-group", "raw", 0, time.time())
     store.store("other-group", display_ref(other), PNG)
-    with request_context(RequestContext("qq", inbound.chat_id, workspace=workspace)):
-        saved = await policy.tools.execute("save_image", {"image_id": alias, "path": "important/original"})
-        assert json.loads(saved) == {"status": "saved", "path": "important/original.png", "mime": "image/png"}
-        assert str(workspace) not in saved and "qqimg:" not in saved
-        assert (workspace / "important/original.png").read_bytes() == PNG
-        for path in ("../escape.png", "/escape.png", "C:/escape.png", "qq-image-blobs/test", "important/original.jpg"):
-            assert (await policy.tools.execute("save_image", {"image_id": alias, "path": path})).is_error
-        assert (await policy.tools.execute("save_image", {"image_id": alias, "path": "important/original.png"})).is_error
-        assert (await policy.tools.execute("save_image", {"image_id": display_ref(other), "path": "other.png"})).is_error
-        assert not (workspace / "other.png").exists()
+    # Reset the explicit access timestamp, then ask for the path. The output
+    # must not contain Base64 or the source URL, and must protect time to copy.
+    old = time.time() - 2 * 86400
+    with sqlite3.connect(store.db) as db:
+        db.execute("UPDATE qq_images SET received=?,touched=?", (old, old))
+    before_workspace = set(workspace.iterdir())
+    result = await policy.tools.execute("get_image", {"image_id": alias, "mode": "path"})
+    payload = json.loads(result)
+    path = Path(payload["path"])
+    assert set(payload) == {"path", "mime", "extension"}
+    assert path.is_absolute() and path.parent == store.blobs.resolve() and path.read_bytes() == PNG
+    assert payload["mime"] == "image/png" and payload["extension"] == ".png"
+    assert "base64" not in result and "https://" not in result and "qqimg:" not in result
+    assert set(workspace.iterdir()) == before_workspace  # no implicit permanent copy
+    assert store.collect(1, now=time.time() + 12 * 3600) == 0  # path read renewed grace
+    assert (await policy.tools.execute("get_image", {"image_id": display_ref(other), "mode": "path"})).is_error
+    assert (await policy.tools.execute("get_image", {"image_id": "../escape", "mode": "path"})).is_error
+    default_image = await policy.tools.execute("get_image", {"image_id": alias})
+    assert any(b["type"] == "image_url" for b in default_image)
+    assert json.dumps(str(path))[1:-1] not in json.dumps(default_image)
     assert fetch.await_count == 1
-    assert len(list(store.blobs.iterdir())) == 1
-    # A workspace copy is not a cache reference; the original binary can expire.
+    # Simulate the explicit shell copy; workspace copy does not pin cache.
+    saved = workspace / ("important" + payload["extension"])
+    shutil.copyfile(path, saved)
+    assert saved.read_bytes() == PNG
+    assert store.collect(1, now=time.time() + 12 * 3600) == 0
     assert store.collect(1, now=time.time() + 2 * 86400) == 1
-    assert (workspace / "important/original.png").read_bytes() == PNG
-    with request_context(RequestContext("qq", inbound.chat_id, workspace=workspace)):
-        error = await policy.tools.execute("save_image", {"image_id": alias, "path": "expired.png"})
-        assert error.is_error and "expired" in error
-        assert not (workspace / "expired.png").exists()
+    assert saved.read_bytes() == PNG and not path.exists()
+    error = await policy.tools.execute("get_image", {"image_id": alias, "mode": "path"})
+    assert error.is_error and "expired" in error
     assert fetch.await_count == 1
 
 
-def test_workspace_save_rejects_symlink_and_private_storage(tmp_path):
-    from nanobot.channels.qq.images import save_workspace_image, workspace_image_path
-
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    private_root = workspace / "private"
-    private_root.mkdir()
-    with pytest.raises(ValueError, match="read-only"):
-        save_workspace_image(workspace, workspace_image_path("private/overwrite"), PNG, "image/png", private_root)
+def test_path_mode_verifies_blob_and_rejects_symlink(tmp_path):
+    manager = SessionManager(tmp_path / "workspace", sessions_root=tmp_path / "sessions")
+    store = QQImages(manager.sessions_dir / "sessions.sqlite3", "app")
+    ref = store.allocate("group", "raw", 0, 1)
+    store.store("group", "i1", PNG)
+    path, mime = store.cached_path("group", "i1")
+    assert path.read_bytes() == PNG and mime == "image/png"
+    path.write_bytes(PNG + b"corrupt")
+    assert store.cached_path("group", "i1") is None
+    path.unlink()
+    outside = tmp_path / "outside.png"
+    outside.write_bytes(PNG)
     try:
-        (workspace / "linked").symlink_to(outside, target_is_directory=True)
+        path.symlink_to(outside)
     except OSError:
         pytest.skip("symlink creation unavailable")
-    with pytest.raises(ValueError, match="symlinks"):
-        save_workspace_image(workspace, workspace_image_path("linked/escape.png"), PNG, "image/png", private_root)
-    assert not (outside / "escape.png").exists()
+    assert store.cached_path("group", "i1") is None
+    assert read_ref(ref) is None
+    # Receiving the original again replaces, rather than follows, the symlink.
+    store.store("group", "i1", PNG)
+    assert not path.is_symlink() and path.read_bytes() == PNG
