@@ -391,7 +391,7 @@ class QQConfig(Base):
 
     download_chunk_size: int = 1024 * 256
     download_max_bytes: int = 1024 * 1024 * 200
-    image_retention_days: int = 7
+    image_retention_days: int = 1
 
     # Automatic notices remain separate messages (#5784); group recall has a limited window.
     # Unset inherits the global policy; explicit true/false overrides it.
@@ -1019,7 +1019,7 @@ class QQChannel(BaseChannel):
 
         store = self._image_store()
         assert store is not None
-        ref = await asyncio.to_thread(store.allocate, scope, message_id, index, url, received)
+        ref = await asyncio.to_thread(store.allocate, scope, message_id, index, received)
         alias = display_ref(ref)
         try:
             if not await asyncio.to_thread(store.read, scope, alias):
@@ -1034,12 +1034,7 @@ class QQChannel(BaseChannel):
         assert store is not None
         value = await asyncio.to_thread(store.read, group_id, alias)
         if value is None:
-            url = await asyncio.to_thread(store.source, group_id, alias)
-            raw = await self._fetch_image(url)
-            await asyncio.to_thread(store.store, group_id, alias, raw)
-            value = await asyncio.to_thread(store.read, group_id, alias)
-        if value is None:
-            raise ValueError("Image unavailable")
+            raise ValueError("Image unavailable or expired")
         return value, f"qqimg:{store.namespace}:{alias}"
 
     async def _prepare_group_message(self, message: GroupMessage) -> GroupMessage:
@@ -1142,9 +1137,12 @@ class QQChannel(BaseChannel):
                     raise RuntimeError("QQ voice sent without message receipt")
                 return receipts[0]
             voice = send_voice
+        image_store = self._image_store()
         return group_policy(message, group_id, tools, reply, history, recall,
                             self._transcribe_group_voice, voice, passive=passive,
-                            get_image=(lambda alias: self._get_image(group_id, alias)) if self._image_store() else None)
+                            get_image=(lambda alias: self._get_image(group_id, alias)) if image_store else None,
+                            image_retention_days=self.config.image_retention_days,
+                            image_private_root=image_store.db.parent if image_store else None)
 
     async def _transcribe_group_voice(self, message: GroupMessage) -> str:
         from nanobot.audio.transcription import resolve_transcription_config, transcribe_audio_file
@@ -1238,6 +1236,9 @@ class QQChannel(BaseChannel):
                     info = segment["data"]
                     if is_group and segment["type"] == "image" and self._image_store() is not None:
                         path = await self._ingest_image(chat_id, message_id, len(att_meta), info["url"], time.time())
+                        # CDN addresses are transient; do not retain them in pending
+                        # or canonical metadata for QQ images.
+                        info = {key: value for key, value in info.items() if key != "url"}
                     else:
                         path = await self._download_to_media_dir_chunked(info["url"], filename_hint=info["filename"]) if info["url"] else None
                     if path:

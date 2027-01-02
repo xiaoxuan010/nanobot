@@ -128,3 +128,38 @@ Ordinary text from allowed members is batched in a separate session per listed g
 - [Pairing](../configuration.md#pairing)
 - [AI Agent Memory](./ai-agent-memory.md)
 - [Configure MCP tools](./configure-mcp-tools.md)
+
+
+## Group image retention
+
+Received group images have stable `i123`-style IDs. The gateway downloads
+the original image once into a content-addressed temporary cache and includes
+image blocks in active model context. The cache is private, managed by the
+gateway, and should be treated as read-only by the agent. Raw QQ CDN URLs are
+not stored.
+
+The **Group image retention (days)** setting (`channels.qq.imageRetentionDays`)
+defaults to `1` (24 hours after receipt). The gateway protects uncompressed,
+pending and checkpointed context references, and keeps images for 24 hours
+after their last explicit cache access through an image tool. Cleanup therefore may occur later than the
+configured minimum. The agent can use `get_image` to read an image that
+remains cached, or `save_image` with an image ID and workspace-relative
+filename to keep an important original. Saved files are independent copies;
+the tool never overwrites existing files. After cache eviction the image is
+unavailable by ID, because the transient QQ CDN address is no longer retained.
+
+Upgrading from the earlier image cache schema automatically drops the obsolete
+`url` column from the attachment mapping table, preserving existing IDs,
+digests, cached images and session references. This is a one-way removal of the original URLs; back up the session database
+before upgrading. Existing backups are unchanged. If rolling back to a release
+that expects the old schema, stop the gateway and run the following against
+its active `sessions.sqlite3` (after confirming that `url` is absent):
+
+```sql
+ALTER TABLE qq_images ADD COLUMN url TEXT NOT NULL DEFAULT '';
+```
+
+This schema-only rollback preserves all new message and image IDs, references
+and cached binary files. The retired CDN URLs remain intentionally empty; cache
+hits still work, while evicted old images cannot be recovered from those URLs.
+An older gateway can store URLs on future incoming events until re-upgraded.

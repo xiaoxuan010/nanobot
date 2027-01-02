@@ -1,7 +1,8 @@
-"""Persistent QQ attachment identities, binary cache, and private source records."""
+"""Persistent QQ attachment identities and temporary binary cache."""
 from __future__ import annotations
 
 import base64
+import os
 import re
 import sqlite3
 import time
@@ -16,6 +17,7 @@ from nanobot.utils.image_refs import QQ_IMAGE_REF
 
 _ALIAS = re.compile(r"i[1-9][0-9]{0,18}\Z")
 _DATABASES: dict[str, Path] = {}
+DEFAULT_IMAGE_RETENTION_DAYS = 1
 RESTORE_GRACE = 86400
 _GC_BATCH = 128
 
@@ -35,13 +37,33 @@ class QQImages:
         conn.execute("""CREATE TABLE IF NOT EXISTS qq_images (
             ordinal INTEGER PRIMARY KEY AUTOINCREMENT,
             app_id TEXT NOT NULL, scope TEXT NOT NULL, message_id TEXT NOT NULL,
-            attachment INTEGER NOT NULL, url TEXT NOT NULL, received REAL NOT NULL,
+            attachment INTEGER NOT NULL, received REAL NOT NULL,
             touched REAL NOT NULL DEFAULT 0, digest TEXT, mime TEXT, cached INTEGER NOT NULL DEFAULT 0,
             UNIQUE(app_id,scope,message_id,attachment)
         )""")
         conn.commit()
-        self._ensure_index(conn)
-        return conn
+        try:
+            self._remove_legacy_source_urls(conn)
+            self._ensure_index(conn)
+            return conn
+        except BaseException:
+            conn.close()
+            raise
+
+    @staticmethod
+    def _remove_legacy_source_urls(db: sqlite3.Connection) -> None:
+        """One-way migration of the small attachment mapping, not message history."""
+        if "url" not in {row[1] for row in db.execute("PRAGMA table_info(qq_images)")}:
+            return
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            if "url" not in {row[1] for row in db.execute("PRAGMA table_info(qq_images)")}:
+                return
+            # Keep ordinals, binary hashes, timestamps, indexes and references;
+            # remove only the obsolete, short-lived CDN URLs. Secure deletion
+            # prevents old values lingering in the rewritten table's free cells.
+            db.execute("PRAGMA secure_delete=ON")
+            db.execute("ALTER TABLE qq_images DROP COLUMN url")
 
     def _ensure_index(self, db: sqlite3.Connection) -> None:
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='qq_image_refs'").fetchone():
@@ -112,12 +134,12 @@ class QQImages:
                 db.execute(f"""CREATE TRIGGER qq_ref_{table}_delete
                     AFTER DELETE ON {table} BEGIN {delete} END""")
 
-    def allocate(self, scope: str, message_id: str, attachment: int, url: str, received: float) -> str:
+    def allocate(self, scope: str, message_id: str, attachment: int, received: float) -> str:
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("""INSERT OR IGNORE INTO qq_images
-                (app_id,scope,message_id,attachment,url,received) VALUES(?,?,?,?,?,?)""",
-                (self.app_id, scope, message_id, attachment, url, received))
+                (app_id,scope,message_id,attachment,received) VALUES(?,?,?,?,?)""",
+                (self.app_id, scope, message_id, attachment, received))
             row = db.execute("""SELECT ordinal FROM qq_images WHERE app_id=? AND scope=?
                 AND message_id=? AND attachment=?""", (self.app_id, scope, message_id, attachment)).fetchone()
             return f"qqimg:{self.namespace}:i{row[0]}"
@@ -127,13 +149,12 @@ class QQImages:
             raise ValueError("Invalid QQ image ID")
         return int(alias[1:])
 
-    def source(self, scope: str, alias: str) -> str:
+    def validate_scope(self, scope: str, alias: str) -> None:
         with closing(self.connect()) as db:
-            row = db.execute("SELECT url FROM qq_images WHERE ordinal=? AND app_id=? AND scope=?",
+            row = db.execute("SELECT 1 FROM qq_images WHERE ordinal=? AND app_id=? AND scope=?",
                              (self._ordinal(alias), self.app_id, scope)).fetchone()
             if row is None:
                 raise ValueError("Unknown image ID in this group")
-            return str(row[0])
 
     def store(self, scope: str, alias: str, raw: bytes) -> None:
         mime = detect_image_mime(raw)
@@ -147,7 +168,7 @@ class QQImages:
             if row is None:
                 raise ValueError("Unknown image ID in this group")
             if row[0] is not None and row[0] != digest:
-                raise ValueError("Image source no longer matches the original attachment")
+                raise ValueError("Image content no longer matches the original attachment")
             self.blobs.mkdir(mode=0o700, exist_ok=True)
             path = self.blobs / digest
             valid_blob = False
@@ -165,7 +186,7 @@ class QQImages:
                        (digest, mime, time.time(), self._ordinal(alias)))
 
     def read(self, scope: str, alias: str) -> tuple[bytes, str] | None:
-        self.source(scope, alias)
+        self.validate_scope(scope, alias)
         return read_ref(f"qqimg:{self.namespace}:{alias}", touch=True)
 
     def collect(self, days: float, *, now: float | None = None) -> int:
@@ -245,3 +266,74 @@ def data_url(ref: str) -> str | None:
         raw, mime = value
         return f"data:{mime};base64,{base64.b64encode(raw).decode()}"
     return None
+
+
+_IMAGE_EXTENSIONS = {
+    "image/png": (".png",),
+    "image/jpeg": (".jpg", ".jpeg"),
+    "image/gif": (".gif",),
+    "image/webp": (".webp",),
+}
+
+
+def workspace_image_path(relative: str) -> Path:
+    """Accept only portable relative workspace paths, not cache or OS paths."""
+    if not relative or relative.startswith(("/", "~")) or "\\" in relative or ":" in relative:
+        raise ValueError("Use a workspace-relative image path with / separators")
+    parts = relative.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise ValueError("Use a workspace-relative image path without traversal")
+    if any(part.lower() == "qq-image-blobs" for part in parts):
+        raise ValueError("The temporary image cache is read-only")
+    return Path(*parts)
+
+
+def save_workspace_image(
+    workspace: Path, relative: Path, raw: bytes, mime: str, private_root: Path,
+) -> str:
+    """Create an independent original copy; never modify or overwrite the cache."""
+    extensions = _IMAGE_EXTENSIONS.get(mime)
+    if not extensions or detect_image_mime(raw) != mime:
+        raise ValueError("Unsupported image format")
+    if not relative.suffix:
+        relative = relative.with_suffix(extensions[0])
+    elif relative.suffix.lower() not in extensions:
+        raise ValueError(f"Image format requires extension {extensions[0]}")
+    root = workspace.resolve(strict=True)
+    destination = root / relative
+    resolved = destination.resolve()
+    if resolved != destination or not resolved.is_relative_to(root):
+        raise ValueError("Image destination must not use symlinks or leave the workspace")
+    if resolved.is_relative_to(private_root.resolve()):
+        raise ValueError("The temporary image cache is read-only")
+    # The exclusive create prevents accidental overwrite, including a symlink
+    # at the destination. On POSIX anchor each parent to a directory descriptor
+    # so a concurrent symlink replacement cannot redirect the write.
+    if os.name == "posix":
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        fd = os.open(root, flags)
+        try:
+            for part in relative.parts[:-1]:
+                try:
+                    os.mkdir(part, dir_fd=fd)
+                except FileExistsError:
+                    pass
+                next_fd = os.open(part, flags, dir_fd=fd)
+                os.close(fd)
+                fd = next_fd
+            handle = os.open(relative.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+            try:
+                with os.fdopen(handle, "wb") as stream:
+                    stream.write(raw)
+            except BaseException:
+                os.unlink(relative.name, dir_fd=fd)
+                raise
+        finally:
+            os.close(fd)
+    else:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if destination.resolve() != destination:
+            raise ValueError("Image destination must not use symlinks or leave the workspace")
+        with destination.open("xb") as stream:
+            stream.write(raw)
+    return relative.as_posix()

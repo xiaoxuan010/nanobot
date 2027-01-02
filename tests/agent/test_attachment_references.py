@@ -345,32 +345,52 @@ async def test_user_images_replay_in_order_after_cold_reload(tmp_path: Path, pro
 
 @pytest.mark.asyncio
 async def test_qq_private_image_ref_survives_real_agent_turn(tmp_path: Path) -> None:
+    from nanobot.channels.qq.group import QQGroupHistory, group_policy
     from nanobot.channels.qq.images import QQImages
+    from nanobot.providers.base import ToolCallRequest
 
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     loop = _make_loop(workspace)
     store = QQImages(loop.sessions.sessions_dir / "sessions.sqlite3", "app")
-    ref = store.allocate("scope", "raw", 0, "https://cdn.example/private", 1)
+    ref = store.allocate("scope", "raw", 0, 1)
     raw = base64.b64decode(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aE8sAAAAASUVORK5CYII="
     )
     store.store("scope", "i1", raw)
     captured = []
+    calls = 0
+
+    async def fetch(alias: str):
+        return store.read("scope", alias), ref
+
+    loop.turn_policy_provider = lambda message, key, tools: group_policy(
+        message, "scope", tools, AsyncMock(), QQGroupHistory("scope", key, loop.sessions),
+        AsyncMock(), AsyncMock(), None, passive=False,
+        get_image=fetch, image_private_root=store.db.parent,
+    )
 
     async def provider(*, messages: list[dict], **kwargs: object) -> LLMResponse:
+        nonlocal calls
+        calls += 1
         captured.extend(messages)
+        if calls == 1:
+            return LLMResponse(content=None, tool_calls=[ToolCallRequest(
+                "save-1", "save_image", {"image_id": "i1", "path": "saved/original"},
+            )], usage=None)
         return LLMResponse(content="ok", tool_calls=[], usage=None)
 
     loop.runtime_resolver.runtime.provider.chat_stream_with_retry = provider
-    loop.tools.get_definitions = MagicMock(return_value=[])
     msg = InboundMessage(
         channel="qq", sender_id="u", chat_id="group:scope",
         session_key_override="qq:group:scope",
         content="Look at [image: i1]", media=[ref],
     )
     await loop._process_message(msg)
-    assert captured
+    assert captured and calls == 2
+    assert (workspace / "saved/original.png").read_bytes() == raw
+    assert any("read-only temporary cache" in str(m.get("content")) and "24 hours" in str(m.get("content")) for m in captured)
+    assert any(m.get("role") == "tool" and "saved/original.png" in str(m.get("content")) for m in captured)
     sanitized = LLMProvider._sanitize_empty_content(LLMProvider._sanitize_request_messages(captured, frozenset({"role", "content"})))
     wire = json.dumps(sanitized)
     assert "Look at [image: i1]" in wire
@@ -389,7 +409,7 @@ def test_qq_recover_misclassified_history_with_runtime_suffix(tmp_path: Path) ->
 
     manager = SessionManager(tmp_path / "workspace", sessions_root=tmp_path / "sessions")
     store = QQImages(manager.sessions_dir / "sessions.sqlite3", "app")
-    ref = store.allocate("scope", "raw", 0, "https://cdn.example/private", 1)
+    ref = store.allocate("scope", "raw", 0, 1)
     raw = base64.b64decode(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aE8sAAAAASUVORK5CYII="
     )

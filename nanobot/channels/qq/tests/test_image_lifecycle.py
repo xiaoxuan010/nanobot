@@ -1,4 +1,4 @@
-"""QQ images retain private provenance and a single binary cache across replay."""
+"""QQ images retain attachment identity and a single binary cache across replay."""
 import base64
 import json
 import time
@@ -36,6 +36,7 @@ async def test_receive_all_image_lifecycle(gateway, tmp_path, monkeypatch):  # n
     ids = [display_ref(ref) for ref in inbound.media]
     assert ids[0] != ids[1] and all(i in inbound.content for i in ids)
     assert "https://" not in inbound.content and "qqimg:" not in inbound.content
+    assert "https://cdn.example/" not in json.dumps(inbound.metadata, default=str)
     store = channel._image_store()
     assert len(list(store.blobs.iterdir())) == 1
     assert all(read_ref(ref)[0] == PNG for ref in inbound.media)
@@ -67,28 +68,28 @@ async def test_receive_all_image_lifecycle(gateway, tmp_path, monkeypatch):  # n
     manager.save(session)
     assert store.collect(7, now=time.time() + 9 * 86400) == 1
     assert all(read_ref(ref) is None for ref in inbound.media)
-    restored = await policy.tools.execute("get_image", {"image_id": ids[0]})
-    assert any(b["type"] == "image_url" for b in restored)
-    assert fetch.await_count == 3
+    expired = await policy.tools.execute("get_image", {"image_id": ids[0]})
+    assert expired.is_error and "expired" in expired
+    assert fetch.await_count == 2
     assert store.collect(7, now=time.time()) == 0
     with pytest.raises(ValueError):
-        store.source("different-group", ids[0])
+        store.validate_scope("different-group", ids[0])
 
 
-def test_attachment_identity_scope_and_durable_source(tmp_path):
+def test_attachment_identity_scope_and_durable_id(tmp_path):
     manager = SessionManager(tmp_path / "workspace", sessions_root=tmp_path / "sessions")
     db = manager.sessions_dir / "sessions.sqlite3"
     first = QQImages(db, "app")
-    ref = first.allocate("group", "raw", 0, "https://cdn.example/one", 1)
+    ref = first.allocate("group", "raw", 0, 1)
     other = QQImages(db, "app")
-    assert other.allocate("group", "raw", 0, "https://cdn.example/one", 1) == ref
-    assert other.allocate("group", "raw", 1, "https://cdn.example/two", 1) != ref
-    assert other.source("group", display_ref(ref)) == "https://cdn.example/one"
+    assert other.allocate("group", "raw", 0, 1) == ref
+    assert other.allocate("group", "raw", 1, 1) != ref
+    assert other.validate_scope("group", display_ref(ref)) is None
 
 
 
 @pytest.mark.asyncio
-async def test_at_quote_reply_and_source_errors(gateway, tmp_path, monkeypatch):  # noqa: F811
+async def test_at_quote_reply_and_cache_expiry(gateway, tmp_path, monkeypatch):  # noqa: F811
     from nanobot.agent.tools.context import RequestContext, request_context
     from nanobot.channels.qq.tests.test_group_agent import batch
 
@@ -107,6 +108,7 @@ async def test_at_quote_reply_and_source_errors(gateway, tmp_path, monkeypatch):
     ids = [display_ref(ref) for ref in inbound.media]
     assert all(i in inbound.content for i in ids)
     assert "https://" not in inbound.content and "qqimg:" not in inbound.content
+    assert "https://cdn.example/" not in json.dumps(inbound.metadata, default=str)
     policy = channel.turn_policy(inbound, inbound.session_key, ToolRegistry())
     api._http.request.return_value = {"file_info": "image"}
     api.post_group_message.return_value = {"id": "sent"}
@@ -117,7 +119,8 @@ async def test_at_quote_reply_and_source_errors(gateway, tmp_path, monkeypatch):
     assert store.collect(7, now=time.time() + 9 * 86400) == 1
     fetch.side_effect = ValueError("Image unavailable (HTTP 403)")
     result = await policy.tools.execute("get_image", {"image_id": ids[0]})
-    assert result.is_error and "403" in result
+    assert result.is_error and "expired" in result
+    assert fetch.await_count == 2
     assert "https://" not in result
 
 
@@ -137,8 +140,8 @@ async def test_blocked_source_and_cancelled_ingestion(gateway, tmp_path, monkeyp
     with pytest.raises(asyncio.CancelledError):
         await channel._ingest_image("room", "raw", 0, "https://cdn.example/one", time.time())
     store = channel._image_store()
-    ref = store.allocate("room", "raw", 0, "https://cdn.example/one", time.time())
-    assert store.source("room", display_ref(ref)) == "https://cdn.example/one"
+    ref = store.allocate("room", "raw", 0, time.time())
+    assert store.validate_scope("room", display_ref(ref)) is None
     assert read_ref(ref) is None
 
 
@@ -148,7 +151,7 @@ def test_tool_image_result_persists_reference_and_replays(tmp_path):
 
     manager = SessionManager(tmp_path / "workspace", sessions_root=tmp_path / "sessions")
     store = QQImages(manager.sessions_dir / "sessions.sqlite3", "app")
-    ref = store.allocate("group", "raw", 0, "https://cdn.example/a", time.time())
+    ref = store.allocate("group", "raw", 0, time.time())
     store.store("group", display_ref(ref), PNG)
     session = manager.get_or_create("qq:group:group")
     rows = [
@@ -168,8 +171,8 @@ def test_tool_image_result_persists_reference_and_replays(tmp_path):
 def test_shared_blob_is_not_removed_or_alias_forgotten_while_peer_is_active(tmp_path):
     manager = SessionManager(tmp_path / "workspace", sessions_root=tmp_path / "sessions")
     store = QQImages(manager.sessions_dir / "sessions.sqlite3", "app")
-    first = store.allocate("group", "raw", 0, "https://cdn.example/a", 1)
-    second = store.allocate("group", "raw", 1, "https://cdn.example/b", 1)
+    first = store.allocate("group", "raw", 0, 1)
+    second = store.allocate("group", "raw", 1, 1)
     for ref in (first, second):
         store.store("group", display_ref(ref), PNG)
     session = manager.get_or_create("qq:group:group")
@@ -180,7 +183,7 @@ def test_shared_blob_is_not_removed_or_alias_forgotten_while_peer_is_active(tmp_
     session.last_archived = session.total_message_count
     manager.save(session)
     assert store.collect(7, now=time.time() + 9 * 86400) == 1
-    assert store.source("group", display_ref(first)) == "https://cdn.example/a"
+    assert store.validate_scope("group", display_ref(first)) is None
 
 def test_gc_indexes_cross_session_pending_checkpoint_and_compressed_rows(tmp_path):
     import sqlite3
@@ -193,7 +196,7 @@ def test_gc_indexes_cross_session_pending_checkpoint_and_compressed_rows(tmp_pat
     other.add_message("user", "legacy body")
     manager.save(other)
     store = QQImages(manager.sessions_dir / "sessions.sqlite3", "app")
-    ref = store.allocate("group", "raw", 0, "https://cdn.example/a", 1)
+    ref = store.allocate("group", "raw", 0, 1)
     store.store("group", display_ref(ref), PNG)
     other.add_message("user", "active", media=[ref])
     manager.save(other)
@@ -220,7 +223,7 @@ def test_gc_indexes_cross_session_pending_checkpoint_and_compressed_rows(tmp_pat
     with sqlite3.connect(store.db) as db:
         db.execute("UPDATE sessions SET metadata='{}' WHERE key=?", (other.key,))
     assert store.collect(7, now=now) == 1
-    assert store.source("group", display_ref(ref)) == "https://cdn.example/a"
+    assert store.validate_scope("group", display_ref(ref)) is None
     with pytest.raises(ValueError, match="original attachment"):
         store.store("group", display_ref(ref), PNG + b"changed")
     assert read_ref(ref) is None
@@ -236,7 +239,7 @@ def test_gc_never_scans_message_records_after_index_install(tmp_path, monkeypatc
     session.messages = [{"role": "user", "content": "old" * 30000} for _ in range(100)]
     manager.save(session)
     store = QQImages(manager.sessions_dir / "sessions.sqlite3", "app")
-    ref = store.allocate("group", "raw", 0, "https://cdn.example/a", 1)
+    ref = store.allocate("group", "raw", 0, 1)
     store.store("group", display_ref(ref), PNG)
     statements = []
     connect = store.connect
@@ -258,7 +261,7 @@ def test_gc_never_scans_message_records_after_index_install(tmp_path, monkeypatc
 def test_restore_repairs_corrupt_cached_blob_without_changing_identity(tmp_path):
     manager = SessionManager(tmp_path / "workspace", sessions_root=tmp_path / "sessions")
     store = QQImages(manager.sessions_dir / "sessions.sqlite3", "app")
-    ref = store.allocate("group", "raw", 0, "https://cdn.example/a", 1)
+    ref = store.allocate("group", "raw", 0, 1)
     store.store("group", display_ref(ref), PNG)
     blob = next(store.blobs.iterdir())
     blob.write_bytes(b"\x89PNG\r\n\x1a\n" + b"corrupt")
@@ -278,7 +281,7 @@ def test_legacy_compressed_records_do_not_disable_index_but_new_unknown_blobs_do
         (record,) = db.execute("SELECT record FROM messages WHERE session_key=?", (session.key,)).fetchone()
         db.execute("UPDATE messages SET record=? WHERE session_key=?", (zlib.compress(record.encode()), session.key))
     store = QQImages(manager.sessions_dir / "sessions.sqlite3", "app")
-    ref = store.allocate("group", "raw", 0, "https://cdn.example/a", 1)
+    ref = store.allocate("group", "raw", 0, 1)
     store.store("group", display_ref(ref), PNG)
     with sqlite3.connect(store.db) as db:
         assert db.execute("SELECT ready FROM qq_image_index_state").fetchone()[0] == 1
@@ -288,3 +291,130 @@ def test_legacy_compressed_records_do_not_disable_index_but_new_unknown_blobs_do
         assert db.execute("SELECT ready FROM qq_image_index_state").fetchone()[0] == 0
     assert store.collect(7, now=time.time() + 9 * 86400) == 0
     assert read_ref(ref)[0] == PNG
+
+
+def test_default_retention_and_upgrade_drops_only_legacy_url(tmp_path):
+    import sqlite3
+    from contextlib import closing
+    from hashlib import sha256
+
+    from nanobot.channels.qq.manifest import SETUP_SPEC
+    from nanobot.channels.qq.runtime import QQConfig
+
+    assert QQConfig().image_retention_days == 1
+    assert SETUP_SPEC.fields["imageRetentionDays"].default == 1
+    manager = SessionManager(tmp_path / "workspace", sessions_root=tmp_path / "sessions")
+    store = QQImages(manager.sessions_dir / "sessions.sqlite3", "app")
+    digest = sha256(PNG).hexdigest()
+    store.blobs.mkdir()
+    (store.blobs / digest).write_bytes(PNG)
+    # Exact CREATE TABLE from deployed f53d494ba, followed by the same
+    # production indexes/triggers and populated legacy row.
+    with closing(sqlite3.connect(store.db)) as db, db:
+        db.execute("""CREATE TABLE qq_images (
+            ordinal INTEGER PRIMARY KEY AUTOINCREMENT,
+            app_id TEXT NOT NULL, scope TEXT NOT NULL, message_id TEXT NOT NULL,
+            attachment INTEGER NOT NULL, url TEXT NOT NULL, received REAL NOT NULL,
+            touched REAL NOT NULL DEFAULT 0, digest TEXT, mime TEXT, cached INTEGER NOT NULL DEFAULT 0,
+            UNIQUE(app_id,scope,message_id,attachment)
+        )""")
+        db.commit()
+        store._ensure_index(db)
+        db.execute("INSERT INTO qq_images VALUES(1,'app','group','raw',0,'https://cdn.example/old',1,1,?,'image/png',1)", (digest,))
+    ref = f"qqimg:{store.namespace}:i1"
+    session = manager.get_or_create("qq:group:group")
+    session.add_message("user", "image", media=[ref])
+    manager.save(session)
+    columns = "ordinal,app_id,scope,message_id,attachment,received,touched,digest,mime,cached"
+    with closing(sqlite3.connect(store.db)) as db:
+        before = db.execute(f"SELECT {columns} FROM qq_images").fetchall()
+        refs = db.execute("SELECT * FROM qq_image_refs").fetchall()
+        schema = db.execute("SELECT name,sql FROM sqlite_master WHERE name LIKE 'qq_%' AND name!='qq_images' ORDER BY name").fetchall()
+        seq = db.execute("SELECT seq FROM sqlite_sequence WHERE name='qq_images'").fetchone()
+    with closing(store.connect()) as db:
+        assert "url" not in {row[1] for row in db.execute("PRAGMA table_info(qq_images)")}
+        assert db.execute(f"SELECT {columns} FROM qq_images").fetchall() == before
+        assert db.execute("SELECT * FROM qq_image_refs").fetchall() == refs
+        assert db.execute("SELECT name,sql FROM sqlite_master WHERE name LIKE 'qq_%' AND name!='qq_images' ORDER BY name").fetchall() == schema
+        assert db.execute("SELECT seq FROM sqlite_sequence WHERE name='qq_images'").fetchone() == seq
+        assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert db.execute("SELECT ready FROM qq_image_index_state").fetchone() == (1,)
+    assert read_ref(ref)[0] == PNG
+    # Schema-only rollback preserves the new IDs and bytes; old URL values
+    # are intentionally unavailable. Re-upgrade drops the empty column again.
+    with closing(sqlite3.connect(store.db)) as db, db:
+        db.execute("ALTER TABLE qq_images ADD COLUMN url TEXT NOT NULL DEFAULT ''")
+        assert db.execute("SELECT url FROM qq_images").fetchone() == ("",)
+        assert db.execute(f"SELECT {columns} FROM qq_images").fetchall() == before
+        assert db.execute("SELECT * FROM qq_image_refs").fetchall() == refs
+    assert read_ref(ref)[0] == PNG
+    assert store.allocate("group", "raw", 0, 99) == ref
+    assert int(display_ref(store.allocate("group", "new", 0, 99))[1:]) > 1
+    assert store.collect(1, now=time.time() + 2 * 86400) == 0
+
+
+@pytest.mark.asyncio
+async def test_save_image_independent_workspace_copy_and_expiry(gateway, tmp_path, monkeypatch):  # noqa: F811
+    from nanobot.agent.tools.context import RequestContext, request_context
+    from nanobot.channels.qq.tests.test_group_agent import batch
+
+    channel, emit, _ = gateway
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    channel._session_manager = SessionManager(workspace, sessions_root=tmp_path / "sessions")
+    channel.config.app_id = "app"
+    fetch = AsyncMock(return_value=PNG)
+    monkeypatch.setattr(channel, "_fetch_image", fetch)
+    await emit("attachment", attachments=[
+        {"url": "https://cdn.example/transient", "filename": "a.png", "content_type": "image/png"},
+    ])
+    inbound = await batch(channel)
+    alias = display_ref(inbound.media[0])
+    store = channel._image_store()
+    policy = channel.turn_policy(inbound, inbound.session_key, ToolRegistry())
+    assert "24 hours" in policy.instructions and "save_image" in policy.instructions
+    assert "read-only temporary cache" in policy.instructions
+    channel.config.image_retention_days = 3
+    assert "3 days" in channel.turn_policy(inbound, inbound.session_key, ToolRegistry()).instructions
+    other = store.allocate("other-group", "raw", 0, time.time())
+    store.store("other-group", display_ref(other), PNG)
+    with request_context(RequestContext("qq", inbound.chat_id, workspace=workspace)):
+        saved = await policy.tools.execute("save_image", {"image_id": alias, "path": "important/original"})
+        assert json.loads(saved) == {"status": "saved", "path": "important/original.png", "mime": "image/png"}
+        assert str(workspace) not in saved and "qqimg:" not in saved
+        assert (workspace / "important/original.png").read_bytes() == PNG
+        for path in ("../escape.png", "/escape.png", "C:/escape.png", "qq-image-blobs/test", "important/original.jpg"):
+            assert (await policy.tools.execute("save_image", {"image_id": alias, "path": path})).is_error
+        assert (await policy.tools.execute("save_image", {"image_id": alias, "path": "important/original.png"})).is_error
+        assert (await policy.tools.execute("save_image", {"image_id": display_ref(other), "path": "other.png"})).is_error
+        assert not (workspace / "other.png").exists()
+    assert fetch.await_count == 1
+    assert len(list(store.blobs.iterdir())) == 1
+    # A workspace copy is not a cache reference; the original binary can expire.
+    assert store.collect(1, now=time.time() + 2 * 86400) == 1
+    assert (workspace / "important/original.png").read_bytes() == PNG
+    with request_context(RequestContext("qq", inbound.chat_id, workspace=workspace)):
+        error = await policy.tools.execute("save_image", {"image_id": alias, "path": "expired.png"})
+        assert error.is_error and "expired" in error
+        assert not (workspace / "expired.png").exists()
+    assert fetch.await_count == 1
+
+
+def test_workspace_save_rejects_symlink_and_private_storage(tmp_path):
+    from nanobot.channels.qq.images import save_workspace_image, workspace_image_path
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    private_root = workspace / "private"
+    private_root.mkdir()
+    with pytest.raises(ValueError, match="read-only"):
+        save_workspace_image(workspace, workspace_image_path("private/overwrite"), PNG, "image/png", private_root)
+    try:
+        (workspace / "linked").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlink creation unavailable")
+    with pytest.raises(ValueError, match="symlinks"):
+        save_workspace_image(workspace, workspace_image_path("linked/escape.png"), PNG, "image/png", private_root)
+    assert not (outside / "escape.png").exists()

@@ -18,7 +18,7 @@ SETUP_SPEC = ChannelSetupSpec(
         "mediaDir": field(),
         "downloadChunkSize": field("int", default=1024 * 256),
         "downloadMaxBytes": field("int", default=1024 * 1024 * 200),
-        "imageRetentionDays": field("int", default=7),
+        "imageRetentionDays": field("int", default=1),
     },
     required=required_fields("appId", "secret"),
     official_url="https://q.qq.com/",
