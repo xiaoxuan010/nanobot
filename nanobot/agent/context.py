@@ -316,7 +316,15 @@ class ContextBuilder:
         slots: list[tuple[str, bool]] = []
         has_references = "[Image #" in text
         for index, path in enumerate(image_paths or ()):
+            from nanobot.channels.qq.images import is_ref, read_ref
+
             p = Path(path)
+            if is_ref(path):
+                value = read_ref(path)
+                if value:
+                    raw, mime = value
+                    media_blocks.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{base64.b64encode(raw).decode()}"}, "_meta": {"media_index": index, "path": path}})
+                continue
             try:
                 raw = p.read_bytes() if p.is_file() else b""
             except OSError:

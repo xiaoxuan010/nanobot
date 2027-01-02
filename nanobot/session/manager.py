@@ -406,7 +406,12 @@ class Session:
             image_cache: dict[str, str] = {}
             for entry in out:
                 content = entry["content"]
-                if entry["role"] == "user" and isinstance(content, list):
+                from nanobot.channels.qq.images import is_ref
+
+                if isinstance(content, list) and (entry["role"] == "user" or (
+                    entry["role"] == "tool" and any(isinstance(block, dict) and is_ref(cast(dict[str, object], block).get("id"))
+                                                    for block in cast(list[object], content))
+                )):
                     media = entry.pop("media", None)
                     entry["content"] = replay_user_image_blocks(
                         cast(list[object], content), cast(list[str], media) if isinstance(media, list) else (),

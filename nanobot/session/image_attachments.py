@@ -33,6 +33,8 @@ def _media_index(block: dict[str, object]) -> int | None:
 
 
 def persist_user_image_blocks(content: Sequence[object], *, store_images: bool = True, media: Sequence[str] = ()) -> list[object]:
+    from nanobot.channels.qq.images import is_ref
+
     stored: list[object] = []
     for value in content:
         block = cast(dict[str, object], value) if isinstance(value, dict) else {}
@@ -42,6 +44,10 @@ def persist_user_image_blocks(content: Sequence[object], *, store_images: bool =
         url = cast(dict[str, object], image).get("url") if isinstance(image, dict) else None
         if block.get("type") != "image_url" or not isinstance(url, str) or not url.startswith("data:image/"):
             stored.append(cast(object, value))
+            continue
+        meta = cast(dict[str, Any], block.get("_meta") or {})
+        if is_ref(source := meta.get("path")):
+            stored.append({"type": IMAGE_ATTACHMENT_TYPE, "id": source, "path": source})
             continue
         image_id = sha256(url.encode("ascii")).hexdigest()
         directory = io_path(get_data_dir() / "session-images")
@@ -106,6 +112,10 @@ def replay_user_image_blocks(
 
 
 def _load_image(image_id: object) -> str | None:
+    from nanobot.channels.qq.images import data_url, is_ref
+
+    if isinstance(image_id, str) and is_ref(image_id):
+        return data_url(image_id)
     if not isinstance(image_id, str) or not _IMAGE_ID.fullmatch(image_id):
         return None
     try:

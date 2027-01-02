@@ -267,7 +267,7 @@ class PassiveReply(Tool):
             "type": "object",
             "properties": {
                 "content": {"type": "string"},
-                "media": {"type": "array", "items": {"type": "string"}, "description": "Image paths or HTTP(S) image URLs."},
+                "media": {"type": "array", "items": {"type": "string"}, "description": "Image IDs (i123), image paths or HTTP(S) image URLs."},
                 "files": {"type": "array", "items": {"type": "string"}, "description": "Local paths to send as files."},
                 "continue_response": {"type": "boolean", "default": False},
                 "mentions": {"type": "array", "items": {"type": "string"},
@@ -295,7 +295,7 @@ class PassiveReply(Tool):
         access = current_tool_workspace(context.workspace)
         result: list[str] = []
         for ref in refs:
-            if allow_urls and ref.startswith(("http://", "https://")):
+            if allow_urls and (ref.startswith(("http://", "https://")) or re.fullmatch(r"i[1-9][0-9]*", ref)):
                 result.append(ref)
             else:
                 result.append(str(resolve_workspace_path(ref, context.workspace, access.allowed_root)))
@@ -411,10 +411,44 @@ class NativeAction(Tool):
             return ToolResult(str(exc), is_error=True)
 
 
+ImageFetch = Callable[[str], Awaitable[tuple[tuple[bytes, str], str]]]
+
+
+class GetImage(Tool):
+    _plugin_discoverable = False
+
+    def __init__(self, fetch: ImageFetch) -> None:
+        self.fetch = fetch
+
+    @property
+    def name(self):
+        return "get_image"
+
+    @property
+    def description(self):
+        return "Retrieve an observed QQ image by its stable image ID, e.g. i123."
+
+    @property
+    def parameters(self):
+        return {"type": "object", "properties": {"image_id": {"type": "string"}}, "required": ["image_id"], "additionalProperties": False}
+
+    async def execute(self, **kwargs: Any) -> Any:
+        from nanobot.utils.helpers import build_image_content_blocks
+
+        alias = kwargs["image_id"]
+        try:
+            (raw, mime), ref = await self.fetch(alias)
+            return build_image_content_blocks(raw, mime, ref, f"[image: {alias}]")
+        except ValueError as exc:
+            return ToolResult.error(str(exc))
+        except OSError:
+            return ToolResult.error("Image unavailable in this group.")
+
+
 def group_policy(
     message: InboundMessage, group_id: str, tools: ToolRegistry, reply: Reply,
     history: QQGroupHistory, recall: Recall, transcribe: Transcript, voice: Voice | None,
-    *, passive: bool,
+    *, passive: bool, get_image: ImageFetch | None = None,
 ) -> TurnPolicy:
     send = PassiveReply(group_id, reply, history)
     quote = PassiveReply(group_id, reply, history, name="reply_message")
@@ -426,6 +460,8 @@ def group_policy(
     registry = _history_registry(tools, history, passive=passive)
     registry.register(send)
     registry.register(quote)
+    if get_image is not None:
+        registry.register(GetImage(get_image))
     for name in ("recall_message", "get_voice_transcript", "send_voice"):
         if name != "send_voice" or voice is not None:
             registry.register(NativeAction(name, send, recall, transcribe, voice))
@@ -434,6 +470,8 @@ def group_policy(
     prompt = render_template("agent/qq_official_group_policy.md") if passive else ""
     if history.aliases:
         prompt += "\nQQ short IDs m123 (message), u123 (member), and g123 (group) are stable. Use message/member IDs in the current-group QQ tools; original IDs remain valid."
+    if get_image is not None:
+        prompt += "\nQQ image IDs i123 identify received attachments. Images are included in active context; use get_image to retrieve an older image, or pass its ID in media when sending."
     return TurnPolicy(
         registry, prompt,
         tool_only_output=passive, observe_input=observe, prepare_messages=history.prepare_messages,

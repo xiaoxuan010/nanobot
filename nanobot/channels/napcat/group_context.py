@@ -158,10 +158,12 @@ def _label_group_images(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 prepared.append(block)
                 continue
             number += 1
-            label = f"[Image #{number}]"
+            from nanobot.channels.qq.images import is_ref
+
+            label = f"[{display_image_path(path)}]" if is_ref(path) else f"[Image #{number}]"
             text = text.replace(marker, label, 1)
             prepared.extend([
-                {"type": "text", "text": f'<image name="{label}" path={json.dumps(display_image_path(path), ensure_ascii=False)}>'},
+                {"type": "text", "text": f'<image id="{display_image_path(path)}">' if is_ref(path) else f'<image name="{label}" path={json.dumps(display_image_path(path), ensure_ascii=False)}>'},
                 block,
                 {"type": "text", "text": "</image>"},
             ])

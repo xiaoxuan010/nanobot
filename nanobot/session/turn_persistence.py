@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Any, cast
 
@@ -78,6 +78,21 @@ def redact_persisted_tool_images(content: list[object]) -> list[object]:
     return filtered
 
 
+def _persist_qq_tool_images(content: Sequence[object], *, store_images: bool = True) -> list[object]:
+    from nanobot.channels.qq.images import is_ref
+
+    result: list[object] = []
+    for block in content:
+        if isinstance(block, dict):
+            data = cast(dict[str, Any], block)
+            meta = data.get("_meta")
+            if isinstance(meta, dict) and is_ref(cast(dict[str, object], meta).get("path")):
+                result.extend(persist_user_image_blocks([data], store_images=store_images))
+                continue
+        result.append(cast(object, block))
+    return result
+
+
 def append_turn_rows(
     session: Session,
     messages: list[dict[str, Any]],
@@ -123,7 +138,7 @@ def append_turn_rows(
                     filtered = [
                         {"type": "text", "text": "[tool result omitted during persistence]"}
                     ]
-                entry["content"] = filtered
+                entry["content"] = _persist_qq_tool_images(filtered, store_images=store_images)
         elif role == "user" and isinstance(content, list):
             if not content:
                 continue
@@ -219,6 +234,18 @@ def build_runtime_checkpoint_payload(
             "text": summary.summary,
             "preceding_offset": offset,
         }
+    completed = cast(object, public_payload.get("completed_tool_results"))
+    if isinstance(completed, list):
+        updated: list[object] = []
+        for value in cast(list[object], completed):
+            if isinstance(value, dict):
+                row = cast(dict[str, Any], value)
+                content = row.get("content")
+                if isinstance(content, list):
+                    updated.append({**row, "content": _persist_qq_tool_images(cast(list[object], content))})
+                    continue
+            updated.append(cast(object, value))
+        public_payload["completed_tool_results"] = updated
     public_payload["preceding_messages"] = preceding.messages
     public_payload["consumed_followup_ids"] = sorted(preceding.consumed_followup_ids)
     public_payload.pop("provider_state", None)

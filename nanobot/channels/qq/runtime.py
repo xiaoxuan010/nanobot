@@ -9,6 +9,7 @@ import json
 import mimetypes
 import os
 import re
+import sqlite3
 import time
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
@@ -390,6 +391,7 @@ class QQConfig(Base):
 
     download_chunk_size: int = 1024 * 256
     download_max_bytes: int = 1024 * 1024 * 200
+    image_retention_days: int = 7
 
     # Automatic notices remain separate messages (#5784); group recall has a limited window.
     # Unset inherits the global policy; explicit true/false overrides it.
@@ -476,10 +478,23 @@ class QQChannel(BaseChannel):
         self._client = _make_bot_class(self)()
         self.logger.info("bot started (C2C & Group supported)")
         unsubscribe = self.bus.subscribe(self._turn_completed, TurnCompleted)
+        cleanup = asyncio.create_task(self._image_cleanup())
         try:
             await self._run_bot()
         finally:
+            cleanup.cancel()
+            await asyncio.gather(cleanup, return_exceptions=True)
             unsubscribe()
+
+    async def _image_cleanup(self) -> None:
+        while True:
+            store = self._image_store()
+            if store is not None:
+                try:
+                    await asyncio.to_thread(store.collect, self.config.image_retention_days)
+                except (OSError, sqlite3.Error, ValueError):
+                    self.logger.warning("QQ image cache cleanup skipped")
+            await asyncio.sleep(3600)
 
     async def _run_bot(self) -> None:
         backoff = 5
@@ -969,17 +984,80 @@ class QQChannel(BaseChannel):
         self.group_observer.channel = self.name
         self.group_observer.observe(message, own=False)
 
+    def _image_store(self):
+        from nanobot.channels.qq.images import QQImages
+
+        if self._session_manager is not None and self.config.app_id:
+            return QQImages(self._session_manager.sessions_dir / "sessions.sqlite3", self.config.app_id)
+        return None
+
+    async def _fetch_image(self, url: str) -> bytes:
+        if url.startswith("//"):
+            url = "https:" + url
+        ok, _ = await asyncio.to_thread(validate_url_target, url)
+        if not ok:
+            raise ValueError("Image source blocked")
+        if not self._http:
+            self._http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120))
+        try:
+            async with self._http.get(url, allow_redirects=False, timeout=aiohttp.ClientTimeout(total=120)) as response:
+                if response.status != 200:
+                    raise ValueError(f"Image unavailable (HTTP {response.status})")
+                raw = bytearray()
+                async for chunk in response.content.iter_chunked(262144):
+                    raw.extend(chunk)
+                    if len(raw) > self.config.download_max_bytes:
+                        raise ValueError("Image exceeds download limit")
+                return bytes(raw)
+        except asyncio.TimeoutError:
+            raise ValueError("Image source timed out") from None
+        except aiohttp.ClientError:
+            raise ValueError("Image source unavailable") from None
+
+    async def _ingest_image(self, scope: str, message_id: str, index: int, url: str, received: float) -> str:
+        from nanobot.channels.qq.images import display_ref
+
+        store = self._image_store()
+        assert store is not None
+        ref = await asyncio.to_thread(store.allocate, scope, message_id, index, url, received)
+        alias = display_ref(ref)
+        try:
+            if not await asyncio.to_thread(store.read, scope, alias):
+                raw = await self._fetch_image(url)
+                await asyncio.to_thread(store.store, scope, alias, raw)
+        except (ValueError, OSError):
+            self.logger.warning("QQ image {} unavailable", alias)
+        return ref
+
+    async def _get_image(self, group_id: str, alias: str) -> tuple[tuple[bytes, str], str]:
+        store = self._image_store()
+        assert store is not None
+        value = await asyncio.to_thread(store.read, group_id, alias)
+        if value is None:
+            url = await asyncio.to_thread(store.source, group_id, alias)
+            raw = await self._fetch_image(url)
+            await asyncio.to_thread(store.store, group_id, alias, raw)
+            value = await asyncio.to_thread(store.read, group_id, alias)
+        if value is None:
+            raise ValueError("Image unavailable")
+        return value, f"qqimg:{store.namespace}:{alias}"
+
     async def _prepare_group_message(self, message: GroupMessage) -> GroupMessage:
         segments: list[dict[str, Any]] = []
         media: list[str] = []
+        index = -1
         for segment in message.segments:
             kind = segment["type"]
             if kind not in {"image", "file", "record"}:
                 segments.append(segment)
                 continue
+            index += 1
             data = dict(segment["data"])
             url = data.pop("url", "")
-            path = await self._download_to_media_dir_chunked(url, filename_hint=data.get("filename", "")) if url else None
+            if kind == "image" and self._image_store() is not None:
+                path = await self._ingest_image(message.group_id, message.message_id, index, url, message.received_at_ns / 1e9)
+            else:
+                path = await self._download_to_media_dir_chunked(url, filename_hint=data.get("filename", "")) if url else None
             if path:
                 data["local_path"] = path
                 if kind == "image":
@@ -1018,6 +1096,13 @@ class QQChannel(BaseChannel):
             receipts: list[str] = []
             for refs, file_type in ((media, QQ_FILE_TYPE_IMAGE), (files, QQ_FILE_TYPE_FILE)):
                 for ref in refs:
+                    if file_type == QQ_FILE_TYPE_IMAGE and re.fullmatch(r"i[1-9][0-9]*", ref) and self._image_store():
+                        (raw, mime), _ = await self._get_image(group_id, ref)
+                        extension = {"image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp"}[mime]
+                        if not await self._send_media_bytes(group_id, raw, f"{ref}.{extension}", message_id, True,
+                                                            file_type, reference_id, receipts):
+                            raise ValueError("QQ attachment send failed")
+                        continue
                     if not await self._send_media(group_id, ref, message_id, True, file_type=file_type,
                                                   reference_id=reference_id, receipts=receipts):
                         raise ValueError("QQ attachment send failed")
@@ -1058,7 +1143,8 @@ class QQChannel(BaseChannel):
                 return receipts[0]
             voice = send_voice
         return group_policy(message, group_id, tools, reply, history, recall,
-                            self._transcribe_group_voice, voice, passive=passive)
+                            self._transcribe_group_voice, voice, passive=passive,
+                            get_image=(lambda alias: self._get_image(group_id, alias)) if self._image_store() else None)
 
     async def _transcribe_group_voice(self, message: GroupMessage) -> str:
         from nanobot.audio.transcription import resolve_transcription_config, transcribe_audio_file
@@ -1145,21 +1231,26 @@ class QQChannel(BaseChannel):
             if raw.get("attachments"):
                 from types import SimpleNamespace
                 attachments = [SimpleNamespace(**segment["data"]) for segment in _attachment_segments(raw)]
-            media_paths, recv_lines, att_meta = await self._handle_attachments(attachments)
+            media_paths, recv_lines, att_meta = await self._handle_attachments(attachments, image_scope=(chat_id, message_id) if is_group else None)
             if quote is not None:
                 quoted_attachments = _attachment_segments(quote)
                 for segment in quoted_attachments:
                     info = segment["data"]
-                    path = await self._download_to_media_dir_chunked(info["url"], filename_hint=info["filename"]) if info["url"] else None
+                    if is_group and segment["type"] == "image" and self._image_store() is not None:
+                        path = await self._ingest_image(chat_id, message_id, len(att_meta), info["url"], time.time())
+                    else:
+                        path = await self._download_to_media_dir_chunked(info["url"], filename_hint=info["filename"]) if info["url"] else None
                     if path:
                         media_paths.append(path)
                     att_meta.append({**info, "saved_path": path})
-                    recv_lines.append(f"- Quoted attachment {info['filename']}\n  saved: {path or '[download failed]'}")
+                    from nanobot.channels.qq.images import display_ref
+
+                    recv_lines.append(f"- Quoted attachment {display_ref(path) if path else '[download failed]'}")
 
             if recv_lines:
                 tag = (
                     "[Image]"
-                    if any(_is_image_name(Path(p).name) for p in media_paths)
+                    if any(p.startswith("qqimg:") or _is_image_name(Path(p).name) for p in media_paths)
                     else "[File]"
                 )
                 file_block = "Received files:\n" + "\n".join(recv_lines)
@@ -1226,6 +1317,7 @@ class QQChannel(BaseChannel):
     async def _handle_attachments(
         self,
         attachments: Sequence[object],
+        *, image_scope: tuple[str, str] | None = None,
     ) -> tuple[list[str], list[str], list[dict[str, Any]]]:
         media_paths: list[str] = []
         recv_lines: list[str] = []
@@ -1234,11 +1326,19 @@ class QQChannel(BaseChannel):
         if not attachments:
             return media_paths, recv_lines, att_meta
 
-        for att in attachments:
+        for index, att in enumerate(attachments):
             url = getattr(att, "url", None) or ""
             filename = getattr(att, "filename", None) or ""
             ctype = getattr(att, "content_type", None) or ""
 
+            if image_scope and self._image_store() is not None and (ctype.startswith("image/") or _is_image_name(filename)):
+                from nanobot.channels.qq.images import display_ref
+
+                ref = await self._ingest_image(*image_scope, index, url, time.time())
+                media_paths.append(ref)
+                recv_lines.append(f"- [image: {display_ref(ref)}]")
+                att_meta.append({"filename": filename, "content_type": ctype, "saved_path": ref})
+                continue
             self.logger.info("Downloading file: {}", filename or url)
             local_path = await self._download_to_media_dir_chunked(url, filename_hint=filename) if url or ctype != "voice" else None
 
