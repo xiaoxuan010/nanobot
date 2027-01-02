@@ -994,7 +994,12 @@ class QQChannel(BaseChannel):
         group_id = session_key[len(prefix):]
         if not self.group_observer.enabled(group_id):
             raise PermissionError("QQ group observation is disabled for this group")
-        history = QQGroupHistory(group_id, session_key, self._session_manager)
+        from nanobot.channels.qq.aliases import QQAliases
+
+        aliases = QQAliases(self._session_manager.sessions_dir / "sessions.sqlite3", self.config.app_id) if (
+            self._session_manager is not None and self.config.app_id
+        ) else None
+        history = QQGroupHistory(group_id, session_key, self._session_manager, aliases)
         passive = message.chat_id.startswith("group:")
         if not passive and not self._session_manager:
             return None

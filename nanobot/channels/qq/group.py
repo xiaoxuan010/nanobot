@@ -3,9 +3,12 @@
 import asyncio
 import json
 import re
+import sqlite3
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from typing import TYPE_CHECKING, Any, cast
+
+from loguru import logger
 
 from nanobot.agent.tools.base import Tool, ToolResult
 from nanobot.agent.tools.context import current_request_context
@@ -16,6 +19,7 @@ from nanobot.bus.events import InboundMessage
 from nanobot.channels.napcat.group_agent import OBSERVATION_KEY, GroupMessage
 from nanobot.channels.napcat.group_context import prepare_group_context
 from nanobot.channels.napcat.group_rendering import render_group_messages
+from nanobot.channels.qq.aliases import Kind, QQAliases
 from nanobot.security.workspace_access import current_tool_workspace
 from nanobot.utils.helpers import strip_think
 from nanobot.utils.prompt_templates import render_template
@@ -48,11 +52,54 @@ def _records(metadata: object, group_id: str) -> Iterator[GroupMessage]:
 
 class QQGroupHistory:
     """Reuse canonical session records, including compacted history."""
-    def __init__(self, group_id: str, session_key: str, sessions: "SessionManager | None") -> None:
+    def __init__(
+        self, group_id: str, session_key: str, sessions: "SessionManager | None", aliases: QQAliases | None = None,
+    ) -> None:
         self.group_id = group_id
         self.session_key = session_key
         self.sessions = sessions
+        self.aliases = aliases
         self.messages: dict[str, GroupMessage] = {}
+
+    def encode(self, kind: Kind, value: str) -> str:
+        if self.aliases:
+            try:
+                return self.aliases.encode(kind, self.group_id, value)
+            except sqlite3.Error:
+                # A successful QQ send must not be turned into a failed tool
+                # receipt (and potential duplicate send) by alias storage.
+                logger.warning("QQ alias storage unavailable; returning original ID")
+        return value
+
+    def decode(self, kind: Kind, value: str) -> str:
+        return self.aliases.decode(kind, self.group_id, value) if self.aliases else value.removeprefix("#")
+
+    def render(self, messages: list[GroupMessage]) -> str:
+        if self.aliases:
+            try:
+                return render_group_messages(self.aliases.project(messages))
+            except sqlite3.Error:
+                logger.warning("QQ alias storage unavailable; rendering original IDs")
+        return render_group_messages(messages)
+
+    def prepare_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if not self.aliases:
+            return prepare_group_context(messages)
+        aliases = self.aliases
+        # Allocate once for the complete projection rather than opening a
+        # SQLite transaction for each observation batch or split fragment.
+        records: list[GroupMessage] = []
+        for entry in messages:
+            metadata = cast(dict[str, Any], entry.get("context_metadata") or {})
+            for key in ("napcat_observation", "napcat_query_observation"):
+                records.extend(GroupMessage.parse(record) for record in cast(list[dict[str, Any]], metadata.get(key) or []))
+        try:
+            lookup = aliases.allocate(aliases.record_keys(records))
+            projected = prepare_group_context(messages, project_observations=lambda rows: aliases.project(rows, lookup))
+            return aliases.project_runtime_context(projected, self.group_id)
+        except sqlite3.Error:
+            logger.warning("QQ alias storage unavailable; projecting original IDs")
+            return prepare_group_context(messages)
 
     def observe(self, message: InboundMessage) -> None:
         for record in _records(message.metadata.get("context_metadata"), self.group_id):
@@ -93,8 +140,8 @@ class QQGroupHistory:
                 scanned += 1
                 if message_id:
                     if record.message_id == message_id:
-                        return {"message": render_group_messages([record]), "message_id": record.message_id,
-                                "sender_id": record.sender_id, "can_quote": bool(record.reference_id and record.targetable)}
+                        return {"message": self.render([record]), "message_id": self.encode("m", record.message_id),
+                                "sender_id": self.encode("u", record.sender_id), "can_quote": bool(record.reference_id and record.targetable)}
                     continue
                 if not past_anchor:
                     if record.message_id == anchor:
@@ -121,11 +168,11 @@ class QQGroupHistory:
             if not past_anchor:
                 return {"error": "anchor_not_found_in_local_history", "scanned_messages": scanned}
             return {
-                "messages": render_group_messages(list(reversed(matched))),
+                "messages": self.render(list(reversed(matched))),
                 "source": "local session history",
                 "scanned_messages": scanned,
                 "scan_complete": exhausted,
-                "next_anchor": last_id if not exhausted else None,
+                "next_anchor": self.encode("m", last_id) if not exhausted and last_id else None,
             }
 
         current = sorted(self.messages.values(), key=lambda item: item.received_at_ns, reverse=True)
@@ -167,7 +214,7 @@ class HistoryTool(Tool):
     def parameters(self) -> dict[str, Any]:
         properties: dict[str, Any] = {}
         if self.name == "get_message":
-            properties["message_id"] = {"type": "string", "description": "Exact QQ message_id from current message metadata or group history (leading # optional)."}
+            properties["message_id"] = {"type": "string", "description": "QQ message ID from current metadata or history, including short m123 IDs (leading # optional)."}
         else:
             properties.update({
                 "anchor": {"type": "string"},
@@ -186,9 +233,14 @@ class HistoryTool(Tool):
                 "additionalProperties": False}
 
     async def execute(self, **kwargs: Any) -> ToolResult:
-        for field in ("message_id", "anchor"):
-            if field in kwargs:
-                kwargs[field] = kwargs[field].removeprefix("#")
+        try:
+            for field in ("message_id", "anchor"):
+                if field in kwargs and kwargs[field]:
+                    kwargs[field] = self.history.decode("m", kwargs[field])
+            if kwargs.get("sender_id"):
+                kwargs["sender_id"] = self.history.decode("u", kwargs["sender_id"])
+        except ValueError as exc:
+            return ToolResult(str(exc), is_error=True)
         result = await self.history.query(**kwargs)
         return ToolResult(json.dumps(result, ensure_ascii=False), is_error="error" in result)
 
@@ -219,8 +271,8 @@ class PassiveReply(Tool):
                 "files": {"type": "array", "items": {"type": "string"}, "description": "Local paths to send as files."},
                 "continue_response": {"type": "boolean", "default": False},
                 "mentions": {"type": "array", "items": {"type": "string"},
-                             "description": "Exact member_openid / sender_id of each observed group member, from current message metadata or group history; not a display name or QQ number."},
-                **({"message_id": {"type": "string", "description": "Exact QQ message_id from current message metadata, group history, or send receipt (leading # optional)."}} if self.name == "reply_message" else {}),
+                             "description": "Member ID (short u123 or original member_openid) of each observed group member from current metadata or history; not a display name."},
+                **({"message_id": {"type": "string", "description": "QQ message ID (short m123 or original) from current metadata, group history or send receipt (leading # optional)."}} if self.name == "reply_message" else {}),
             },
             "required": ["content"] + (["message_id"] if self.name == "reply_message" else []),
             "additionalProperties": False,
@@ -256,18 +308,19 @@ class PassiveReply(Tool):
             content = strip_think(kwargs["content"]).strip()
             media = self._resolve(kwargs.get("media") or [], allow_urls=True)
             files = self._resolve(kwargs.get("files") or [], allow_urls=False)
-            mentions = cast(list[str], kwargs.get("mentions") or [])
+            mentions = [self.history.decode("u", member) for member in cast(list[str], kwargs.get("mentions") or [])]
             for member in mentions:
                 if not re.fullmatch(r"[A-Za-z0-9_-]+", member) or not await self.history.find(lambda row: row.sender_id == member):
                     raise ValueError("Mention target has not been observed in this group")
             if not content and not media and not files and not mentions:
                 raise ValueError("A message requires text, images, or files")
-            target = kwargs.get("message_id", "").removeprefix("#")
+            target = self.history.decode("m", kwargs.get("message_id", ""))
             if self.name == "reply_message" and not target:
                 raise ValueError("A quote requires a target message ID")
             ids = await self.reply(self.anchor[1], content, media, files, mentions, target)
         except (ValueError, PermissionError, OSError) as exc:
             return ToolResult(str(exc), is_error=True)
+        ids = [self.history.encode("m", raw) for raw in ids]
         return ToolResult(json.dumps({"status": "succeeded", "message_id": ids[-1] if ids else None, "message_ids": ids}), continue_response=kwargs.get("continue_response", False))
 
 
@@ -339,19 +392,20 @@ class NativeAction(Tool):
     async def execute(self, **kwargs: Any) -> ToolResult:
         try:
             if self.name == "get_voice_transcript":
-                target = kwargs["message_id"].removeprefix("#")
+                target = self.send.history.decode("m", kwargs["message_id"])
                 record = await self.send.history.find(lambda row: row.message_id == target)
                 if record is None:
                     raise ValueError("Voice message not found in this group")
-                return ToolResult(json.dumps({"message_id": target, "transcript": await self.transcribe(record)}, ensure_ascii=False))
+                return ToolResult(json.dumps({"message_id": self.send.history.encode("m", target), "transcript": await self.transcribe(record)}, ensure_ascii=False))
             if self.name == "recall_message":
-                await self.recall(kwargs["message_id"].removeprefix("#"))
+                await self.recall(self.send.history.decode("m", kwargs["message_id"]))
                 result = {"status": "succeeded"}
             else:
                 if self.voice is None or not self.send.anchor or time.time() >= self.send.anchor[0] + PASSIVE_REPLY_SECONDS:
                     raise ValueError("No current QQ passive reply target or speech synthesis unavailable")
-                result = {"status": "succeeded", "message_id": await self.voice(
-                    self.send.anchor[1], strip_think(kwargs["text"]).strip(), kwargs.get("instruction"))}
+                raw_id = await self.voice(
+                    self.send.anchor[1], strip_think(kwargs["text"]).strip(), kwargs.get("instruction"))
+                result = {"status": "succeeded", "message_id": self.send.history.encode("m", raw_id)}
             return ToolResult(json.dumps(result), continue_response=kwargs.get("continue_response", False))
         except (ValueError, PermissionError, OSError, RuntimeError) as exc:
             return ToolResult(str(exc), is_error=True)
@@ -377,7 +431,10 @@ def group_policy(
             registry.register(NativeAction(name, send, recall, transcribe, voice))
     if passive:
         registry.register(StaySilent())
+    prompt = render_template("agent/qq_official_group_policy.md") if passive else ""
+    if history.aliases:
+        prompt += "\nQQ short IDs m123 (message), u123 (member), and g123 (group) are stable. Use message/member IDs in the current-group QQ tools; original IDs remain valid."
     return TurnPolicy(
-        registry, render_template("agent/qq_official_group_policy.md") if passive else "",
-        tool_only_output=passive, observe_input=observe, prepare_messages=prepare_group_context,
+        registry, prompt,
+        tool_only_output=passive, observe_input=observe, prepare_messages=history.prepare_messages,
     )

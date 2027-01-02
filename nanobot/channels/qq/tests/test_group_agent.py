@@ -505,18 +505,30 @@ async def test_voice_download_and_native_send(gateway, monkeypatch, tmp_path):
     assert api.post_group_message.call_args.kwargs["msg_type"] == 7
 
 @pytest.mark.asyncio
-async def test_native_reply_through_agent_loop(gateway, tmp_path):
+@pytest.mark.parametrize("alias_enabled", [False, True])
+async def test_native_reply_through_agent_loop(gateway, tmp_path, alias_enabled):
     channel, emit, api = gateway
+    if alias_enabled:
+        channel.config.app_id = "test-app"
     provider = MagicMock()
     provider.provider_name = "custom"
     provider.generation = GenerationSettings()
     provider.aclose = AsyncMock()
     provider.can_resume_conversation_state.return_value = False
     provider.estimate_prompt_tokens.return_value = (1000, "test")
-    provider.chat_stream_with_retry = AsyncMock(return_value=LLMResponse(content="", tool_calls=[
-        ToolCallRequest(id="reply", name="reply_message",
-                        arguments={"message_id": "#entry", "content": "response", "mentions": ["member"]}),
-    ]))
+    async def act(**kwargs):
+        if alias_enabled:
+            text = next(m["content"] for m in reversed(kwargs["messages"]) if m["role"] == "user")
+            assert text.startswith("QQ group g1\n")
+            assert "#m1:" in text
+            assert "(u1)" in text
+        return LLMResponse(content="", tool_calls=[
+            ToolCallRequest(id="reply", name="reply_message", arguments={
+                "message_id": "#m1" if alias_enabled else "#entry",
+                "content": "response", "mentions": ["u1" if alias_enabled else "member"],
+            }),
+        ])
+    provider.chat_stream_with_retry = AsyncMock(side_effect=act)
     api._http.request.return_value = {"id": "reply-id", "ext_info": {"ref_idx": "ref-reply"}}
     loop = make_agent_loop(bus=channel.bus, provider=provider, workspace=tmp_path, model="test-model")
     loop.turn_policy_provider = channel.turn_policy
@@ -534,11 +546,14 @@ async def test_native_reply_through_agent_loop(gateway, tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("event", ["GROUP_AT_MESSAGE_CREATE", "GROUP_MESSAGE_CREATE"])
-async def test_direct_native_reply_uses_ids_visible_to_agent(gateway, tmp_path, event, monkeypatch):
+@pytest.mark.parametrize("alias_enabled", [False, True])
+async def test_direct_native_reply_uses_ids_visible_to_agent(gateway, tmp_path, event, monkeypatch, alias_enabled):
     from nanobot.config.schema import Config
 
     channel, emit, api = gateway
     channel.config.ack_message = ""
+    if alias_enabled:
+        channel.config.app_id = "test-app"
     monkeypatch.setattr("nanobot.config.loader.load_config", Config)
     provider = MagicMock()
     provider.provider_name = "custom"
@@ -553,6 +568,8 @@ async def test_direct_native_reply_uses_ids_visible_to_agent(gateway, tmp_path, 
         context = next(m["content"] for m in reversed(kwargs["messages"]) if m["role"] == "user")
         message_id = json.loads(re.search(r"Current QQ message_id: (.+)", context)[1])
         sender_id = json.loads(re.search(r"Current QQ sender member_openid: (.+)", context)[1])
+        assert message_id == ("m1" if alias_enabled else "direct-entry")
+        assert sender_id == ("u1" if alias_enabled else "member")
         return LLMResponse(content="", tool_calls=[ToolCallRequest(
             id="reply", name="reply_message",
             arguments={"message_id": message_id, "content": "response", "mentions": [sender_id]},
@@ -577,8 +594,8 @@ async def test_direct_native_reply_uses_ids_visible_to_agent(gateway, tmp_path, 
         api._http.request.assert_awaited_once()
         policy = channel.turn_policy(message, message.session_key, ToolRegistry())
         result = json.loads(await policy.tools.get("get_message").execute(message_id="direct-entry"))
-        assert result["message_id"] == "direct-entry"
-        assert result["sender_id"] == "member" and result["can_quote"] is True
+        assert result["message_id"] == ("m1" if alias_enabled else "direct-entry")
+        assert result["sender_id"] == ("u1" if alias_enabled else "member") and result["can_quote"] is True
     finally:
         await loop.aclose()
         await loop.sessions.state.aclose()

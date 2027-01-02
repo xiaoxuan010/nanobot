@@ -28,7 +28,7 @@ def inline_text(value: object) -> str:
     return _compact(str(value))[1:-1]
 
 
-def _segment(segment: dict[str, Any]) -> str:
+def render_group_segment(segment: dict[str, Any]) -> str:
     raw = segment.get("data")
     if not isinstance(raw, dict):
         return f"[{_compact(segment)}]"
@@ -89,7 +89,7 @@ def render_group_messages(messages: Sequence[GroupMessage]) -> str:
             f"({inline_text(message.sender_id)}){inline_text(message.name)}{sender_title(message)} "
             if sender != previous_sender else ""
         )
-        body = "".join(_segment(segment) for segment in message.segments)
+        body = "".join(render_group_segment(segment) for segment in message.segments)
         identity = f"#{inline_text(message.message_id)}" if message.targetable else "event"
         lines.append(f"{time_prefix}{sender_prefix}{identity}: {body}")
         previous_minute, previous_sender = minute, sender

@@ -5,11 +5,17 @@ from __future__ import annotations
 import json
 import re
 from collections import defaultdict
+from collections.abc import Callable
 from itertools import groupby
 from typing import Any, cast
 
 from nanobot.channels.napcat.group_agent import GroupMessage
-from nanobot.channels.napcat.group_rendering import inline_text, render_group_messages, sender_title
+from nanobot.channels.napcat.group_rendering import (
+    inline_text,
+    render_group_messages,
+    render_group_segment,
+    sender_title,
+)
 from nanobot.runtime_context import RUNTIME_CONTEXT_MESSAGE_META
 from nanobot.utils.helpers import (
     content_with_media_breadcrumbs,
@@ -65,7 +71,10 @@ def _fragment(
     return fragment
 
 
-def prepare_group_context(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def prepare_group_context(
+    messages: list[dict[str, Any]],
+    *, project_observations: Callable[[list[GroupMessage]], list[GroupMessage]] | None = None,
+) -> list[dict[str, Any]]:
     """Reorder a copy; admission, wakeups and persisted transcript stay intact.
 
     Only move observations across receipts already preceding their batch. The
@@ -115,7 +124,7 @@ def prepare_group_context(messages: list[dict[str, Any]]) -> list[dict[str, Any]
         for index in range(len(messages))
         for message in [*before[index], *kept[index]]
     ]
-    return _label_group_images(_shorten_senders(ordered))
+    return _label_group_images(_shorten_senders(ordered, project_observations=project_observations))
 
 
 def _label_group_images(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -162,7 +171,10 @@ def _label_group_images(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return result
 
 
-def _shorten_senders(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _shorten_senders(
+    messages: list[dict[str, Any]],
+    *, project_observations: Callable[[list[GroupMessage]], list[GroupMessage]] | None = None,
+) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = []
     for entry in messages:
         metadata = entry.get("context_metadata", {})
@@ -189,7 +201,12 @@ def _shorten_senders(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 if block.get("type") == "text" and block["text"].startswith("QQ group ")
             )
         lines = text.split("\n", len(records) + 1)
-        observations = [GroupMessage.parse(record) for record in records]
+        raw_observations = [GroupMessage.parse(record) for record in records]
+        observations = project_observations(raw_observations) if project_observations else raw_observations
+        if project_observations is not None and raw_observations:
+            raw_header = f"QQ group {inline_text(raw_observations[0].group_id)}"
+            if lines[0] == raw_header or lines[0].startswith(raw_header + " "):
+                lines[0] = f"QQ group {inline_text(observations[0].group_id)}" + lines[0][len(raw_header):]
         prefixes: dict[tuple[str, str], set[str]] = defaultdict(set)
         names: dict[tuple[str, str], set[str]] = defaultdict(set)
         for message in observations:
@@ -199,7 +216,9 @@ def _shorten_senders(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         for index, message in enumerate(observations, 1):
             key = (message.group_id, message.sender_id)
             previous = seen.get(key)
-            if previous is None or previous[0] != message.name:
+            if project_observations is not None and message.sender_id == message.name:
+                sender = f"({inline_text(message.sender_id)}){sender_title(message)}"
+            elif previous is None or previous[0] != message.name:
                 sender = f"({inline_text(message.sender_id)}){inline_text(message.name)}{sender_title(message)}"
             else:
                 if len(names[(message.group_id, message.name)]) > 1:
@@ -217,8 +236,15 @@ def _shorten_senders(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
             has_timestamp = index == 1 or message.timestamp // 60 != observations[index - 2].timestamp // 60
             timestamp = line[:line.index("] ") + 2] if has_timestamp else ""
             identity = f"#{inline_text(message.message_id)}: " if message.targetable else "event: "
-            start = line.index(identity, len(timestamp))
-            lines[index] = timestamp + sender + " " + line[start:]
+            original = raw_observations[index - 1]
+            raw_identity = f"#{inline_text(original.message_id)}: " if original.targetable else "event: "
+            start = line.index(raw_identity, len(timestamp))
+            body = line[start + len(raw_identity):]
+            if project_observations is not None and original.segments != message.segments:
+                original_body = "".join(render_group_segment(segment) for segment in original.segments)
+                if body == original_body:
+                    body = "".join(render_group_segment(segment) for segment in message.segments)
+            lines[index] = timestamp + sender + " " + identity + body
         updated = "\n".join(lines)
         if is_tool:
             payload[field] = updated
