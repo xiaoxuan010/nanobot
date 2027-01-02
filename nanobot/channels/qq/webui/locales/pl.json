@@ -41,6 +41,9 @@
       "downloadMaxBytes": {
         "label": "Limit pobierania (bajty)"
       },
+      "imageRetentionDays": {
+        "label": "Przechowywanie obrazów grupowych (dni)"
+      },
       "showCompactionNotices": {
         "label": "Powiadomienia o skracaniu kontekstu",
         "choices": {

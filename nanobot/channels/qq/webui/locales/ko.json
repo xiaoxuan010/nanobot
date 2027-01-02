@@ -55,6 +55,9 @@
       "downloadMaxBytes": {
         "label": "다운로드 상한(바이트)"
       },
+      "imageRetentionDays": {
+        "label": "그룹 이미지 보존 기간(일)"
+      },
       "showCompactionNotices": {
         "label": "압축 알림",
         "choices": {

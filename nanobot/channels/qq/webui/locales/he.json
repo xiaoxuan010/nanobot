@@ -41,6 +41,9 @@
       "downloadMaxBytes": {
         "label": "מגבלת הורדה (בתים)"
       },
+      "imageRetentionDays": {
+        "label": "שימור תמונות קבוצתיות (ימים)"
+      },
       "showCompactionNotices": {
         "label": "הודעות על דחיסת ההקשר",
         "choices": {

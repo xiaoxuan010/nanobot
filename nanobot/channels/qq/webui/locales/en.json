@@ -55,6 +55,9 @@
       "downloadMaxBytes": {
         "label": "Download limit (bytes)"
       },
+      "imageRetentionDays": {
+        "label": "Group image retention (days)"
+      },
       "showCompactionNotices": {
         "label": "Compaction notices",
         "choices": {

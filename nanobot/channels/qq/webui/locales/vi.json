@@ -55,6 +55,9 @@
       "downloadMaxBytes": {
         "label": "Giới hạn tải xuống (byte)"
       },
+      "imageRetentionDays": {
+        "label": "Thời gian lưu ảnh nhóm (ngày)"
+      },
       "showCompactionNotices": {
         "label": "Thông báo nén",
         "choices": {

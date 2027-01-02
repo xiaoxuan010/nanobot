@@ -32,6 +32,7 @@ export default {
         { key: "channels.qq.mediaDir", section: "advanced" },
         { key: "channels.qq.downloadChunkSize", section: "advanced" },
         { key: "channels.qq.downloadMaxBytes", section: "advanced" },
+        { key: "channels.qq.imageRetentionDays", section: "advanced" },
       ],
     },
   },

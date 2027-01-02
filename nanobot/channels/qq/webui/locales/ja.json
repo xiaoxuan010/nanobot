@@ -55,6 +55,9 @@
       "downloadMaxBytes": {
         "label": "ダウンロードの上限（バイト）"
       },
+      "imageRetentionDays": {
+        "label": "グループ画像の保持期間（日）"
+      },
       "showCompactionNotices": {
         "label": "圧縮の通知",
         "choices": {

@@ -55,6 +55,9 @@
       "downloadMaxBytes": {
         "label": "Batas unduhan (byte)"
       },
+      "imageRetentionDays": {
+        "label": "Retensi gambar grup (hari)"
+      },
       "showCompactionNotices": {
         "label": "Pemberitahuan pemadatan",
         "choices": {

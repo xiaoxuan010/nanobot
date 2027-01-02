@@ -55,6 +55,9 @@
       "downloadMaxBytes": {
         "label": "下載上限（位元組）"
       },
+      "imageRetentionDays": {
+        "label": "群組圖片保留天數"
+      },
       "showCompactionNotices": {
         "label": "壓縮通知",
         "choices": {

@@ -41,6 +41,9 @@
       "downloadMaxBytes": {
         "label": "Nedladdningsgräns (byte)"
       },
+      "imageRetentionDays": {
+        "label": "Lagring av gruppbilder (dagar)"
+      },
       "showCompactionNotices": {
         "label": "Komprimeringsnotiser",
         "choices": {

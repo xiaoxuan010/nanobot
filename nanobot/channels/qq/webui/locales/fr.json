@@ -55,6 +55,9 @@
       "downloadMaxBytes": {
         "label": "Limite de téléchargement (octets)"
       },
+      "imageRetentionDays": {
+        "label": "Conservation des images de groupe (jours)"
+      },
       "showCompactionNotices": {
         "label": "Avis de compactage",
         "choices": {

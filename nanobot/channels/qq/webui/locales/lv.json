@@ -41,6 +41,9 @@
       "downloadMaxBytes": {
         "label": "Lejupielādes limits (baiti)"
       },
+      "imageRetentionDays": {
+        "label": "Grupas attēlu glabāšana (dienas)"
+      },
       "showCompactionNotices": {
         "label": "Saspiešanas paziņojumi",
         "choices": {

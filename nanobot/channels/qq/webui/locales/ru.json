@@ -41,6 +41,9 @@
       "downloadMaxBytes": {
         "label": "Ограничение загрузки (байты)"
       },
+      "imageRetentionDays": {
+        "label": "Хранение изображений группы (дни)"
+      },
       "showCompactionNotices": {
         "label": "Уведомления о сжатии контекста",
         "choices": {
