@@ -653,7 +653,14 @@ class ContextGovernor:
 
     def _archive_rows(self, state: ModelRequestState) -> tuple[list[dict[str, Any]], list[int]]:
         compaction = state.compaction
-        accepted = self.prepare_messages_for_model(state.config, compaction.accepted_messages)
+        # Channel projections may reorder/split rows and change their display
+        # text. Archive and retain canonical governed rows; project them once
+        # when building the archive request (as for an ordinary model request).
+        projected_channel = state.config.prepare_messages is not None
+        accepted = (
+            self.prepare_for_model(state.config, compaction.accepted_messages)
+            if projected_channel else self.prepare_messages_for_model(state.config, compaction.accepted_messages)
+        )
         checkpoint = compaction.summary_checkpoint
         start = checkpoint.transcript_boundary if checkpoint else 0
         end = compaction.raw_accepted_boundary
@@ -663,6 +670,14 @@ class ContextGovernor:
             dict(row, _source_index=i) for i, row in enumerate(compaction.raw_messages[start:end], start)
         ])
         positions = [row.pop("_source_index", -1) for row in rows]
+        if projected_channel:
+            if rows and accepted[-len(rows):] == rows:
+                return accepted, positions
+            # Preserve the complete-summary fallback for recovered or injected
+            # transcripts whose raw suffix cannot be matched. If the summary
+            # retains a suffix, the existing boundary check prevents committing
+            # it without a proven position; a complete summary needs no map.
+            return accepted, []
         merged = self.merge_adjacent_users(rows)
         if merged and accepted[-len(merged):] == merged:
             return [*accepted[:-len(merged)], *rows], positions

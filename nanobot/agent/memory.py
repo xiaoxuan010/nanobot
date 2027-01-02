@@ -687,8 +687,40 @@ def _counted_anchors(rows: list[dict[str, Any]], last: int, runtime: LLMRuntime)
     return anchors
 
 
+def _archive_projection(
+    rows: list[dict[str, Any]], prepare_messages: Callable[[list[dict[str, Any]]], list[dict[str, Any]]] | None,
+) -> list[dict[str, Any]]:
+    projected = prepare_messages(deepcopy(rows)) if prepare_messages is not None else rows
+    return ContextGovernor.merge_adjacent_users(projected)
+
+
+def _safe_projection_ends(
+    rows: list[dict[str, Any]], ends: list[int],
+    prepare_messages: Callable[[list[dict[str, Any]]], list[dict[str, Any]]],
+) -> list[int]:
+    """A raw boundary must not cross observations reordered around a receipt."""
+    tagged = [dict(row, _archive_origin=i) for i, row in enumerate(deepcopy(rows))]
+    projected = prepare_messages(tagged)
+    origins: list[int] = []
+    for row in projected:
+        origin = cast(object, row.get("_archive_origin"))
+        if not isinstance(origin, int):
+            return []
+        origins.append(origin)
+    # A later source appearing before an earlier source makes every boundary
+    # between them unsafe. Fragments inherit their original row index.
+    maximum = -1
+    unsafe: set[int] = set()
+    for origin in origins:
+        if origin < maximum:
+            unsafe.update(range(origin + 1, maximum + 1))
+        maximum = max(maximum, origin)
+    return [end for end in ends if end not in unsafe]
+
+
 def _fitting_prefix(
     rows: list[dict[str, Any]], runtime: LLMRuntime, tools: list[dict[str, Any]], budget: int, scale: float = 1.0,
+    prepare_messages: Callable[[list[dict[str, Any]]], list[dict[str, Any]]] | None = None,
 ) -> int | None:
     if budget <= 0:
         return None
@@ -708,6 +740,28 @@ def _fitting_prefix(
             pending.discard(row.get("tool_call_id", ""))
         if not pending and rows[i + 1].get("role") in ("user", "assistant"):
             ends.append(i + 1)
+
+    if prepare_messages is not None:
+        # The channel projection is non-additive (sender abbreviations and
+        # observation/receipt ordering), so count actual projected prefixes
+        # rather than adding independently counted raw slices. A binary search
+        # finds a fitting cut; the returned cut is always explicitly counted.
+        ends = _safe_projection_ends(rows, ends, prepare_messages)
+        left, right = 0, len(ends) - 1
+        fitting: int | None = None
+        while left <= right:
+            mid = (left + right) // 2
+            end = ends[mid]
+            prefix = _archive_projection(rows[:end], prepare_messages)
+            tokens, _ = estimate_prompt_tokens_chain(
+                runtime.provider, runtime.model, [*prefix, _archive_instruction()], tools,
+            )
+            if math.ceil(tokens * scale) <= budget:
+                fitting = end
+                left = mid + 1
+            else:
+                right = mid - 1
+        return fitting
 
     anchors: list[tuple[int, int]] = []
     next_end = len(rows)
@@ -1174,8 +1228,9 @@ class Consolidator:
         self, rows: list[dict[str, Any]], previous: MeasuredArchivePrefix | HistorySummary | None = None, *,
         runtime: LLMRuntime, session_key: str, tools: list[dict[str, Any]],
         saved_session: Session | None = None, current_session: Session | None = None,
+        prepare_messages: Callable[[list[dict[str, Any]]], list[dict[str, Any]]] | None = None,
     ) -> HistorySummary | None:
-        history = await asyncio.to_thread(ContextGovernor.merge_adjacent_users, rows)
+        history = await asyncio.to_thread(_archive_projection, rows, prepare_messages)
         session = saved_session or current_session
         measured_prefix = previous if isinstance(previous, MeasuredArchivePrefix) else None
         if session and not previous and history and history[-1].get("role") == "assistant":
@@ -1199,13 +1254,15 @@ class Consolidator:
         try:
             text = await summarize(history, measured_prefix, current_session=current_session)
         except _ArchiveInputTooLargeError:
-            end = await asyncio.to_thread(_fitting_prefix, rows, runtime, tools, self._input_token_budget(runtime), scale)
+            end = await asyncio.to_thread(
+                _fitting_prefix, rows, runtime, tools, self._input_token_budget(runtime), scale, prepare_messages,
+            )
             if end is None:
                 raise
             retained = len(rows) - end
             if isinstance(previous, HistorySummary) and retained >= previous.retained:
                 raise
-            text = await summarize(await asyncio.to_thread(ContextGovernor.merge_adjacent_users, rows[:end]))
+            text = await summarize(await asyncio.to_thread(_archive_projection, rows[:end], prepare_messages))
         return HistorySummary(text, retained, scale) if text else None
 
     async def summarize_transcript(

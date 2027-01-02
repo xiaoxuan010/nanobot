@@ -2058,6 +2058,7 @@ class AgentLoop:
                     session_key=consolidation_session_key,
                     tools=tool_definitions,
                     saved_session=session if run_ctx.retain_session_state else None,
+                    prepare_messages=request_ctx.turn_policy.prepare_messages if request_ctx.turn_policy else None,
                 ),
                 consolidate_provider_compaction=partial(
                     self.consolidator.summarize_provider_compaction,

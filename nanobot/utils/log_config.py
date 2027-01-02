@@ -46,6 +46,9 @@ def add_console_log_sink(stream: Any, *, level: str = "INFO") -> int:
         format=LOG_FORMAT,
         level=level,
         colorize=None,
+        # Loguru truncates values only after repr(), which can materialize
+        # entire multimodal transcripts. Keep tracebacks, never dump locals.
+        diagnose=False,
         filter=prepare_log_record,
     )
 

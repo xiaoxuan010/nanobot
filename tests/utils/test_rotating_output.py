@@ -176,6 +176,35 @@ def test_console_log_sink_keeps_exception_traceback_multiline() -> None:
     assert "RuntimeError: broken" in rendered
 
 
+def test_console_log_sink_does_not_repr_exception_locals(tmp_path: Path) -> None:
+    """A huge multimodal payload must not be materialized by diagnostic repr."""
+    # Isolate the production logging configuration from pytest's default sinks.
+    script = tmp_path / "logging_fixture.py"
+    script.write_text(
+        """from loguru import logger
+from nanobot.utils.log_config import configure_console_logging
+import sys
+configure_console_logging(sys.stderr)
+class Payload:
+    def __repr__(self):
+        raise AssertionError("diagnostic repr was invoked")
+def fail(payload):
+    raise RuntimeError(str(type(payload)))
+try:
+    fail(Payload())
+except RuntimeError:
+    logger.opt(exception=True).error("operation failed")
+""", encoding="utf-8",
+    )
+    result = subprocess.run(
+        [sys.executable, str(script)], capture_output=True, text=True, check=True,
+        env={**os.environ, "PYTHONPATH": str(Path.cwd())},
+    )
+    assert "RuntimeError" in result.stderr
+    assert "diagnostic repr" not in result.stderr
+    assert "<unprintable" not in result.stderr
+
+
 def _ws_log_record(message: str, exc: BaseException) -> logging.LogRecord:
     return logging.LogRecord(
         name="websockets.server",
